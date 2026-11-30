@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +22,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -195,10 +201,29 @@ private fun LoadedArticleReaderContent(
     }
     var selectedJumpIdx by remember(state.title) { mutableIntStateOf(0) }
 
+    // Absorb leftover upward scroll/fling at the bottom of the article so ModalBottomSheet's
+    // anchoredDraggable does not fight LazyColumn overscroll and jitter at the bottom edge,
+    // while still letting downward scroll at the top dismiss the sheet naturally.
+    val consumeBottomOverscroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource,
+            ): Offset = if (available.y < 0f) Offset(0f, available.y) else Offset.Zero
+
+            override suspend fun onPostFling(
+                consumed: Velocity,
+                available: Velocity,
+            ): Velocity = if (available.y < 0f) Velocity(0f, available.y) else Velocity.Zero
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .fillMaxHeight(0.88f),
+            .fillMaxHeight(0.88f)
+            .navigationBarsPadding(),
     ) {
         // Header row: source badge + article title + close
         Row(
@@ -295,77 +320,78 @@ private fun LoadedArticleReaderContent(
 
         HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.35f))
 
-        // Scrollable offline article body
-        SelectionContainer(
+        // Scrollable offline article body (SelectionContainer lives inside individual text items,
+        // never wrapping LazyColumn, to prevent Compose SelectionRegistrar scroll jitter).
+        LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .nestedScroll(consumeBottomOverscroll),
+            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // Item 0: Lead / Overview
-                item(key = "lead") {
-                    val leadText = parsed.fullLead.ifBlank { parsed.intro }
-                    if (leadText.isNotBlank()) {
+            // Item 0: Lead / Overview
+            item(key = "lead") {
+                val leadText = parsed.fullLead.ifBlank { parsed.intro }
+                if (leadText.isNotBlank()) {
+                    SelectionContainer {
                         Text(
                             text = leadText,
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
                             color = colorScheme.onSurface,
                         )
-                    } else {
-                        Text(
-                            text = "No lead text in this archive entry.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colorScheme.onSurfaceVariant,
-                        )
                     }
-                }
-
-                // Item 1 (optional): Structured Infobox Key Facts
-                if (hasInfobox) {
-                    item(key = "infobox") {
-                        KeyFactsCard(facts = parsed.infoboxFacts)
-                    }
-                }
-
-                // Remaining items: Full cleaned article sections
-                itemsIndexed(
-                    items = parsed.sections,
-                    key = { idx, sec -> "sec_${idx}_${sec.heading}" },
-                ) { _, section ->
-                    ArticleSectionBlock(
-                        section = section,
-                        canAskAi = canAskAi,
-                        onAskSection = {
-                            onAskAboutArticle(
-                                "Explain the '${section.heading}' section of ${state.title} (${state.sourceLabel}).",
-                            )
-                        },
+                } else {
+                    Text(
+                        text = "No lead text in this archive entry.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.onSurfaceVariant,
                     )
                 }
+            }
 
-                if (parsed.sections.isEmpty()) {
-                    item(key = "intro_only_note") {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.padding(top = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                                contentDescription = null,
-                                tint = colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "This is an intro-only (mini) archive entry.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                            )
-                        }
+            // Item 1 (optional): Structured Infobox Key Facts
+            if (hasInfobox) {
+                item(key = "infobox") {
+                    KeyFactsCard(facts = parsed.infoboxFacts)
+                }
+            }
+
+            // Remaining items: Full cleaned article sections
+            itemsIndexed(
+                items = parsed.sections,
+                key = { idx, sec -> "sec_${idx}_${sec.heading}" },
+            ) { _, section ->
+                ArticleSectionBlock(
+                    section = section,
+                    canAskAi = canAskAi,
+                    onAskSection = {
+                        onAskAboutArticle(
+                            "Explain the '${section.heading}' section of ${state.title} (${state.sourceLabel}).",
+                        )
+                    },
+                )
+            }
+
+            if (parsed.sections.isEmpty()) {
+                item(key = "intro_only_note") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(top = 4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                            contentDescription = null,
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "This is an intro-only (mini) archive entry.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }
@@ -484,11 +510,13 @@ private fun ArticleSectionBlock(
             }
         }
         if (section.content.isNotBlank()) {
-            Text(
-                text = section.content,
-                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                color = colorScheme.onSurface,
-            )
+            SelectionContainer {
+                Text(
+                    text = section.content,
+                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                    color = colorScheme.onSurface,
+                )
+            }
         }
     }
 }
