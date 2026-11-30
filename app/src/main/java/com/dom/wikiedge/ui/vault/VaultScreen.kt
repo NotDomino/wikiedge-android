@@ -123,6 +123,7 @@ fun VaultScreen(
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
     var showZimCatalogSheet by rememberSaveable { mutableStateOf(false) }
     var showSetupAndStorageSheet by rememberSaveable { mutableStateOf(false) }
+    var showPersonalitySheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -360,7 +361,16 @@ fun VaultScreen(
                 }
             }
 
-            // 4. Tucked-away compact Setup & Storage entry point
+            // 4. Assistant Personality selector (injected into system prompt)
+            item(key = "personality_row") {
+                AssistantPersonalityRow(
+                    personalityName = state.assistantPersonality.displayName,
+                    hasCustomNote = state.assistantCustomNote.isNotBlank(),
+                    onClick = { showPersonalitySheet = true },
+                )
+            }
+
+            // 5. Tucked-away compact Setup & Storage entry point
             item(key = "setup_storage_row") {
                 TuckedSetupAndStorageRow(
                     checklist = state.setupChecklist,
@@ -426,6 +436,18 @@ fun VaultScreen(
             },
             onGrantAllFiles = { viewModel.showPermissionSheet() },
             onError = { viewModel.reportUiError(it) },
+        )
+    }
+
+    // Assistant Personality Picker Sheet
+    if (showPersonalitySheet) {
+        PersonalityPickerSheet(
+            currentPersonality = state.assistantPersonality,
+            currentCustomNote = state.assistantCustomNote,
+            onSelect = { personality, customNote ->
+                viewModel.setAssistantPersonality(personality, customNote)
+            },
+            onDismiss = { showPersonalitySheet = false },
         )
     }
 
@@ -926,6 +948,58 @@ private fun InlineSetupChecklistCard(
             for (item in checklist) {
                 ChecklistItemRow(item = item, onAction = onChecklistAction)
             }
+        }
+    }
+}
+
+@Composable
+private fun AssistantPersonalityRow(
+    personalityName: String,
+    hasCustomNote: Boolean,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.surface.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Personality",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = if (hasCustomNote) "$personalityName · Custom note" else personalityName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Choose assistant personality",
+                tint = colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

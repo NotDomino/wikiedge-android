@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import com.dom.wikiedge.llm.AiCoreDiagnostics
 import com.dom.wikiedge.llm.AiCoreProfile
 import com.dom.wikiedge.llm.AiCoreReadinessSnapshot
+import com.dom.wikiedge.llm.AssistantPersonality
 import com.dom.wikiedge.llm.CheckStatus
 import com.dom.wikiedge.llm.ImportProgress
 import com.dom.wikiedge.llm.LlmManager
@@ -145,6 +146,10 @@ data class VaultUiState(
     val awaitingModelDownload: Boolean = false,
     /** True after user opens a knowledge bank shelf until a new `.zim` is detected. */
     val awaitingZimDownload: Boolean = false,
+    /** Active assistant personality preset injected into the on-device system prompt. */
+    val assistantPersonality: AssistantPersonality = AssistantPersonality.FRIENDLY,
+    /** Optional short user style preference appended to the system prompt. */
+    val assistantCustomNote: String = "",
 ) {
     val activeModelPath: String?
         get() = (modelState as? ModelState.Ready)?.modelPath
@@ -245,6 +250,8 @@ class VaultViewModel(
                 !initialOnboarding,
             hasCompletedInitialSetup = preferences.hasCompletedInitialSetup() || preferences.getLastModel() != null,
             showOnboarding = initialOnboarding,
+            assistantPersonality = AssistantPersonality.fromId(preferences.getAssistantPersonalityId()),
+            assistantCustomNote = preferences.getAssistantCustomNote(),
         )
     )
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -1105,6 +1112,26 @@ class VaultViewModel(
     fun setAutoLoadLastModel(enabled: Boolean) {
         preferences.setAutoLoadLastModelEnabled(enabled)
         _uiState.update { it.copy(autoLoadLastModel = enabled) }
+    }
+
+    /**
+     * Persists a new [AssistantPersonality] and optional custom style note, then refreshes the
+     * active LLM engine's cached prompt preface so the very next reply uses the new tone.
+     */
+    fun setAssistantPersonality(personality: AssistantPersonality, customNote: String) {
+        val cleanNote = customNote.trim().take(AssistantPersonality.MAX_CUSTOM_NOTE_CHARS)
+        preferences.setAssistantPersonalityId(personality.id)
+        preferences.setAssistantCustomNote(cleanNote)
+        _uiState.update {
+            it.copy(
+                assistantPersonality = personality,
+                assistantCustomNote = cleanNote,
+                snackbarMessage = "Personality set to ${personality.displayName}",
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { llmManager.onSystemPromptChanged() }
+        }
     }
 
     fun createAllFilesAccessIntent() = storageDiscovery.createAllFilesAccessIntent()

@@ -4,8 +4,10 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.dom.wikiedge.history.ChatHistoryRepository
+import com.dom.wikiedge.llm.AssistantPersonality
 import com.dom.wikiedge.llm.LlmManager
 import com.dom.wikiedge.llm.ModelFileImporter
+import com.dom.wikiedge.llm.buildSystemPrompt
 import com.dom.wikiedge.storage.LibraryScanner
 import com.dom.wikiedge.storage.StorageDiscovery
 import com.dom.wikiedge.storage.VaultPreferences
@@ -55,16 +57,22 @@ class AppContainer(context: Context) {
         listener = toolEventListener,
     )
 
+    val vaultPreferences: VaultPreferences = VaultPreferences(appContext)
+
     val llmManager: LlmManager = LlmManager(
         context = appContext,
         wikiToolSetProvider = { wikiToolSet },
+        systemPromptProvider = {
+            buildSystemPrompt(
+                personality = AssistantPersonality.fromId(vaultPreferences.getAssistantPersonalityId()),
+                customNote = vaultPreferences.getAssistantCustomNote(),
+            )
+        },
     )
 
     val modelFileImporter: ModelFileImporter = ModelFileImporter(appContext)
 
     val zimFileImporter: ZimFileImporter = ZimFileImporter(appContext)
-
-    val vaultPreferences: VaultPreferences = VaultPreferences(appContext)
 
     val libraryScanner: LibraryScanner = LibraryScanner(
         context = appContext,

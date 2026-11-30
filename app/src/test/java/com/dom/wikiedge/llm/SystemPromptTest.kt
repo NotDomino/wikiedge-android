@@ -22,7 +22,21 @@ class SystemPromptTest {
         assertTrue(p.contains("NEVER repeat the same citation"))
         assertTrue(p.contains("conversational"))
         assertTrue(p.contains("casual greetings") && p.contains("never mention Kiwix"))
+        assertTrue(p.contains("Never use emojis."))
         // Compact.
         assertTrue("prompt is ${p.length} chars", p.length < 2400)
+    }
+
+    @Test
+    fun buildSystemPrompt_supportsEveryPersonalityAndOptionalCustomNote() {
+        for (personality in AssistantPersonality.entries) {
+            val built = buildSystemPrompt(personality = personality, customNote = "Always use metric units.")
+            assertTrue("missing tone for ${personality.id}", built.contains(personality.toneDirective))
+            assertTrue("missing no-emoji rule for ${personality.id}", built.contains("Never use emojis."))
+            assertTrue("missing custom note", built.contains("Always use metric units."))
+            assertTrue("prompt too long (${built.length}) for ${personality.id}", built.length < 2600)
+        }
+        assertTrue(AssistantPersonality.fromId("direct") == AssistantPersonality.DIRECT)
+        assertTrue(AssistantPersonality.fromId("unknown") == AssistantPersonality.FRIENDLY)
     }
 }

@@ -52,6 +52,7 @@ import org.json.JSONObject
 class AiCoreEngine(
     context: Context,
     private val toolEngineProvider: () -> WikiToolEngine,
+    private val systemPromptProvider: () -> String = { SYSTEM_PROMPT },
 ) : AutoCloseable {
 
     private data class CompletedTurn(
@@ -318,6 +319,18 @@ class AiCoreEngine(
         }
     }
 
+    fun onSystemPromptChanged() {
+        val modelToClear = synchronized(lock) {
+            currentSessionId = newSessionId()
+            activeModel
+        }
+        if (modelToClear != null && supportsPrefixCaching) {
+            maintenanceScope.launch {
+                runCatching { modelToClear.clearImplicitCaches() }
+            }
+        }
+    }
+
     fun cancelActiveGeneration() {
         activeGenerationJob.getAndSet(null)?.cancel()
     }
@@ -381,6 +394,7 @@ class AiCoreEngine(
                         epoch = conversationEpoch,
                         sessionId = currentSessionId,
                         history = buildHistoryContentsLocked(),
+                        systemPrompt = systemPromptProvider(),
                         hasSysPrompt = supportsSystemPrompt,
                         hasTools = supportsFunctionCalling,
                         hasPrefixCaching = supportsPrefixCaching,
@@ -396,10 +410,10 @@ class AiCoreEngine(
                 var totalChars = 0
                 var emittedAnyVisibleText = false
 
-                // If the AICore profile does not advertise SYSTEM_PROMPT, inject SYSTEM_PROMPT into
-                // the first user turn so RAG, citation, and prompt-injection rules are never dropped.
+                // If the AICore profile does not advertise SYSTEM_PROMPT, inject the active system
+                // prompt into the first user turn so RAG, citation, and tone rules are never dropped.
                 val effectiveUserText = if (!snapshot.hasSysPrompt && snapshot.history.isEmpty()) {
-                    "$SYSTEM_PROMPT\n\nUser question:\n$text"
+                    "${snapshot.systemPrompt}\n\nUser question:\n$text"
                 } else {
                     text
                 }
@@ -619,6 +633,7 @@ class AiCoreEngine(
         val epoch: Long,
         val sessionId: String,
         val history: List<Content>,
+        val systemPrompt: String,
         val hasSysPrompt: Boolean,
         val hasTools: Boolean,
         val hasPrefixCaching: Boolean,
@@ -630,7 +645,7 @@ class AiCoreEngine(
         tools: List<FunctionDeclaration>,
     ): GenerateContentRequest.Builder = GenerateContentRequest.Builder(workingHistory).apply {
         if (snapshot.hasSysPrompt) {
-            systemInstruction = SystemInstruction(SYSTEM_PROMPT)
+            systemInstruction = SystemInstruction(snapshot.systemPrompt)
         }
         sessionId = snapshot.sessionId
         if (snapshot.hasPrefixCaching && snapshot.hasSysPrompt) {

@@ -168,6 +168,25 @@ class VaultPreferences(context: Context) {
             .apply()
     }
 
+    fun getAssistantPersonalityId(): String =
+        prefs.getString(KEY_ASSISTANT_PERSONALITY, null).orEmpty()
+
+    fun setAssistantPersonalityId(personalityId: String) {
+        prefs.edit()
+            .putString(KEY_ASSISTANT_PERSONALITY, personalityId.trim())
+            .apply()
+    }
+
+    fun getAssistantCustomNote(): String =
+        prefs.getString(KEY_ASSISTANT_CUSTOM_NOTE, null).orEmpty()
+
+    fun setAssistantCustomNote(note: String) {
+        val cleaned = note.trim()
+        prefs.edit().apply {
+            if (cleaned.isEmpty()) remove(KEY_ASSISTANT_CUSTOM_NOTE) else putString(KEY_ASSISTANT_CUSTOM_NOTE, cleaned)
+        }.apply()
+    }
+
     /** Last scan result (JSON, see [ScanCache]); read on a background thread. */
     fun loadScanCache(): ScanCache.Snapshot? = ScanCache.decode(prefs.getString(KEY_SCAN_CACHE, null))
 
@@ -203,6 +222,8 @@ class VaultPreferences(context: Context) {
         private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_SUGGESTION_FINGERPRINT = "ai_suggestion_fingerprint"
         private const val KEY_SUGGESTION_ITEMS = "ai_suggestion_items"
+        private const val KEY_ASSISTANT_PERSONALITY = "assistant_personality"
+        private const val KEY_ASSISTANT_CUSTOM_NOTE = "assistant_custom_note"
         private const val KEY_SCAN_CACHE = "scan_cache_v1"
 
         fun zimSignature(name: String, sizeBytes: Long): String? {

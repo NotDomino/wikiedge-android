@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.flowOf
 class AiCoreEngine(
     context: Context,
     private val toolEngineProvider: () -> WikiToolEngine,
+    private val systemPromptProvider: () -> String = { SYSTEM_PROMPT },
 ) : AutoCloseable {
 
     val isActive: Boolean = false
@@ -43,6 +44,8 @@ class AiCoreEngine(
     )
 
     fun newConversation() = Unit
+
+    fun onSystemPromptChanged() = Unit
 
     fun cancelActiveGeneration() = Unit
 

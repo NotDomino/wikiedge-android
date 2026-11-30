@@ -104,6 +104,7 @@ data class Metrics(
 class LlmManager(
     context: Context,
     private val wikiToolSetProvider: () -> WikiToolSet,
+    private val systemPromptProvider: () -> String = { SYSTEM_PROMPT },
 ) : AutoCloseable {
 
     private val appContext: Context = context.applicationContext
@@ -113,6 +114,7 @@ class LlmManager(
     private val aiCoreEngine: AiCoreEngine = AiCoreEngine(
         context = appContext,
         toolEngineProvider = { wikiToolSetProvider().engine },
+        systemPromptProvider = systemPromptProvider,
     )
 
     @Volatile
@@ -453,6 +455,28 @@ class LlmManager(
     }
 
     /**
+     * Call after changing personality/system-prompt preferences so the next message immediately
+     * picks up the new instructions (drops cached prefilled LiteRT-LM base conversation and
+     * clears AICore implicit prefix caches).
+     */
+    fun onSystemPromptChanged() {
+        synchronized(stateLock) {
+            aiCoreEngine.onSystemPromptChanged()
+            runCatching {
+                baseConversation?.let { if (it.isAlive) it.close() }
+            }
+            baseConversation = null
+            if (conversation != null) {
+                cancelAndAwaitInFlightLocked(conversation)
+                runCatching {
+                    conversation?.let { if (it.isAlive) it.close() }
+                }
+                conversation = null
+            }
+        }
+    }
+
+    /**
      * Runs a fast, tool-free one-shot prompt (e.g. starter prompt brainstorming) on an isolated
      * conversation so it NEVER contaminates the active chat KV-cache or triggers wiki tool calls.
      */
@@ -771,7 +795,7 @@ class LlmManager(
 
         val wikiToolSet = wikiToolSetProvider()
         val config = ConversationConfig(
-            systemInstruction = Contents.of(SYSTEM_PROMPT),
+            systemInstruction = Contents.of(systemPromptProvider()),
             tools = listOf(tool(wikiToolSet)),
             samplerConfig = defaultSamplerConfig(),
             automaticToolCalling = true,
