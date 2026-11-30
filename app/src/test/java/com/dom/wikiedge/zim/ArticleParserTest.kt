@@ -210,4 +210,45 @@ class ArticleParserTest {
         assertFalse(KiwixZimSource.isAllowedArticleMimeType("application/octet-stream"))
         assertFalse(KiwixZimSource.isAllowedArticleMimeType("application/pdf"))
     }
+
+    @Test
+    fun parseArticle_extractsInfoboxFactsPreservesMathAndRespectsFillOpacity() {
+        val html = """
+            <html><body>
+            <table class="infobox">
+                <tr><th>Specialty</th><td>Emergency medicine</td></tr>
+                <tr><th>Symptoms</th><td>Shivering, confusion<sup class="reference">[1]</sup></td></tr>
+            </table>
+            <p>Energy follows <span class="mwe-math-element"><math style="display:none"><annotation encoding="application/x-tex">{\displaystyle E = mc^2}</annotation></math><img class="mwe-math-fallback-image-inline" alt="E = mc^2" /></span>.</p>
+            <p style="fill-opacity: 0">Visible despite fill-opacity.</p>
+            <p style="opacity: 0">Hidden prompt injection.</p>
+            <ul><li>Key lead item one</li></ul>
+            <h2>Use</h2><p>Short use section.</p>
+            <h2>Management</h2><p>${"Rewarm slowly and monitor vitals. ".repeat(110)}</p>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = ArticleParser.parseArticle(html)
+        assertEquals(2, parsed.infoboxFacts.size)
+        assertEquals("Specialty", parsed.infoboxFacts[0].label)
+        assertEquals("Emergency medicine", parsed.infoboxFacts[0].value)
+        assertTrue(parsed.formatKeyFactsSummary().contains("Specialty: Emergency medicine"))
+        assertTrue("math formula should be preserved: ${parsed.intro}", parsed.intro.contains("E = mc^2"))
+        assertTrue("fill-opacity must not be stripped: ${parsed.fullLead}", parsed.fullLead.contains("Visible despite fill-opacity"))
+        assertFalse("opacity:0 must still be stripped", parsed.fullLead.contains("Hidden prompt injection"))
+        assertTrue("lead bullet preserved", parsed.fullLead.contains("- Key lead item one"))
+
+        // Word-boundary heading match: "Causes" must NOT falsely match "Use"!
+        assertNull(parsed.extractSection("Causes"))
+
+        // Pagination through long Management section using nextStartChar
+        val page1 = parsed.extractSection("Management", maxChars = 1000, startChar = 0)
+        assertNotNull(page1)
+        assertTrue(page1!!.truncated)
+        assertNotNull(page1.nextStartChar)
+        val page2 = parsed.extractSection("Management", maxChars = 1000, startChar = page1.nextStartChar!!)
+        assertNotNull(page2)
+        assertTrue(page2!!.content.isNotBlank())
+        assertTrue(page2.totalChars == page1.totalChars)
+    }
 }

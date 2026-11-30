@@ -3,6 +3,7 @@ package com.dom.wikiedge.history
 import com.dom.wikiedge.ui.chat.ChatMessage
 import com.dom.wikiedge.ui.chat.MessageRole
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -145,7 +146,7 @@ class ChatHistoryRepository(
 
             val chronological = targets.sortedBy { it.createdAtMs }
             val newest = targets.maxBy { it.updatedAtMs }
-            val mergedMessages = chronological.flatMap { it.messages }
+            val mergedMessages = mergeMessagesChronologically(chronological)
             val mergedSummary = ChatSummaryGenerator.summarize(mergedMessages)
             val resolvedFolder = newest.folderId ?: targets.firstNotNullOfOrNull { it.folderId }
             val resolvedTitle = newest.customTitle ?: targets.firstNotNullOfOrNull { it.customTitle }
@@ -184,7 +185,7 @@ class ChatHistoryRepository(
                         absorbed += list.size - 1
                         val chronological = list.sortedBy { it.createdAtMs }
                         val newest = list.maxBy { it.updatedAtMs }
-                        val mergedMessages = chronological.flatMap { it.messages }
+                        val mergedMessages = mergeMessagesChronologically(chronological)
                         add(
                             ChatSessionRecord(
                                 id = newest.id,
@@ -247,24 +248,59 @@ class ChatHistoryRepository(
         }
     }
 
+    private fun mergeMessagesChronologically(sessions: List<ChatSessionRecord>): List<SavedChatMessage> {
+        val seenIds = HashSet<String>()
+        return sessions
+            .flatMap { it.messages }
+            .sortedBy { it.timestampMs }
+            .filter { msg -> msg.id.isBlank() || seenIds.add(msg.id) }
+    }
+
     private fun loadFromDisk(): ChatHistorySnapshot {
         if (!storageFile.exists()) return ChatHistorySnapshot()
-        if (runCatching { storageFile.length() }.getOrDefault(0L) > MAX_HISTORY_FILE_BYTES) {
+        val length = runCatching { storageFile.length() }.getOrDefault(0L)
+        if (length > MAX_HISTORY_FILE_BYTES) {
+            quarantineCorruptOrOversizedFile("oversized")
             return ChatHistorySnapshot()
         }
-        return runCatching {
+        return try {
             ChatHistoryCodec.decode(storageFile.readText(Charsets.UTF_8))
-        }.getOrElse { ChatHistorySnapshot() }
+        } catch (_: Throwable) {
+            quarantineCorruptOrOversizedFile("corrupt")
+            ChatHistorySnapshot()
+        }
+    }
+
+    /**
+     * Preserves an unreadable or oversized history file as a `.bak` sibling before any future save
+     * can overwrite [storageFile], preventing silent permanent data loss.
+     */
+    private fun quarantineCorruptOrOversizedFile(reason: String) {
+        runCatching {
+            val backup = File(storageFile.parentFile, "${storageFile.name}.$reason.${clock()}.bak")
+            if (storageFile.exists() && !backup.exists()) {
+                storageFile.renameTo(backup)
+            }
+        }
     }
 
     private fun saveToDiskLocked(snapshot: ChatHistorySnapshot) {
         runCatching {
             val encoded = ChatHistoryCodec.encode(snapshot)
+            val bytes = encoded.toByteArray(Charsets.UTF_8)
             storageFile.parentFile?.mkdirs()
             val tmp = File(storageFile.parentFile, "${storageFile.name}.tmp")
-            tmp.writeText(encoded, Charsets.UTF_8)
+            FileOutputStream(tmp).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                runCatching { fos.fd.sync() }
+            }
             if (!tmp.renameTo(storageFile)) {
-                storageFile.writeText(encoded, Charsets.UTF_8)
+                FileOutputStream(storageFile).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    runCatching { fos.fd.sync() }
+                }
                 tmp.delete()
             }
         }

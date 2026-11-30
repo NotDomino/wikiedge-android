@@ -145,4 +145,69 @@ class MarkdownParserTest {
         val spans = MarkdownParser.parseInline(partial)
         assertEquals(listOf(InlineSpan.Plain(partial)), spans)
     }
+
+    @Test
+    fun rejectsFalsePositiveCalloutBracketsAndMarkdownLinksAsCitations() {
+        val text = "[Warning: seek care] [Note: drink water] [Step 1: boil] [See: guide](https://example.com) [WikiMed: Hypothermia]"
+        val spans = MarkdownParser.parseInline(text)
+        val citations = spans.filterIsInstance<InlineSpan.Citation>()
+        assertEquals(1, citations.size)
+        assertEquals("WikiMed", citations[0].source)
+        assertEquals("Hypothermia", citations[0].title)
+
+        assertEquals("wikimed|hypothermia", normalizeCitationKey(" WikiMed ", " HYPOTHERMIA "))
+        assertEquals(
+            normalizeCitationKey("WikiMed", "Blood-brain barrier"),
+            normalizeCitationKey("WikiMed", "Blood\u2013brain barrier"),
+        )
+        assertEquals("WikiMed" to "Hypothermia", parseToolSourceEntry("WikiMed: Hypothermia"))
+        assertNull(parseToolSourceEntry("NoColonHere"))
+    }
+
+    @Test
+    fun deduplicateBlockCitations_collapsesRepeatedSameSourceAcrossParagraphAndBullets() {
+        val md = """
+            Water can be purified several ways [Wikipedia: Water purification]. Boiling is fastest [Wikipedia: Water purification].
+
+            - Heat kills pathogens [Wikipedia: Water purification].
+            - Filtration removes grit [WikiMed: Water purification].
+            - Charcoal removes chemicals [Wikipedia: Water purification].
+            - Ceramic filters trap bacteria [WikiMed: Ceramic water filter].
+        """.trimIndent()
+
+        val deduped = MarkdownParser.deduplicateBlockCitations(MarkdownParser.parse(md))
+        val citations = deduped.flatMap { block ->
+            when (block) {
+                is MarkdownBlock.Paragraph -> block.spans
+                is MarkdownBlock.BulletItem -> block.spans
+                is MarkdownBlock.NumberedItem -> block.spans
+                is MarkdownBlock.BlockQuote -> block.spans
+                else -> emptyList()
+            }
+        }.filterIsInstance<InlineSpan.Citation>()
+
+        // 6 repeated citations collapse down to 3 unique articles (no spam!).
+        assertEquals(3, citations.size)
+        assertEquals(
+            listOf(
+                "Wikipedia" to "Water purification",
+                "WikiMed" to "Water purification",
+                "WikiMed" to "Ceramic water filter",
+            ),
+            citations.map { it.source to it.title },
+        )
+
+        // Verify the rendered paragraph has the first citation intact and no orphan space before trailing period.
+        val renderedPara = (deduped[0] as MarkdownBlock.Paragraph).spans.joinToString("") { span ->
+            when (span) {
+                is InlineSpan.Plain -> span.text
+                is InlineSpan.Citation -> span.raw
+                else -> ""
+            }
+        }
+        assertEquals(
+            "Water can be purified several ways [Wikipedia: Water purification]. Boiling is fastest.",
+            renderedPara,
+        )
+    }
 }

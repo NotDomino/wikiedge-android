@@ -34,10 +34,16 @@ class WikiToolSet(
         @ToolParam(description = "Optional archive to read from, e.g. WikiMed or Wikipedia") source: String = "",
     ): String = engine.getArticleOutline(articleTitle = articleTitle, source = source)
 
-    @Tool(description = "Read the cleaned plain text of one section of an article (max ~2500 chars).")
+    @Tool(description = "Read the cleaned plain text of one section of an article (max ~2500 chars; pass start_char to continue if truncated).")
     fun readArticleSection(
         @ToolParam(description = "Exact article title") articleTitle: String,
         @ToolParam(description = "Section heading from get_article_outline") sectionHeading: String,
         @ToolParam(description = "Optional archive to read from, e.g. WikiMed or Wikipedia") source: String = "",
-    ): String = engine.readArticleSection(articleTitle = articleTitle, sectionHeading = sectionHeading, source = source)
+        @ToolParam(description = "Optional character offset (0-based) to continue reading a truncated section") startChar: Int = 0,
+    ): String = engine.readArticleSection(
+        articleTitle = articleTitle,
+        sectionHeading = sectionHeading,
+        source = source,
+        startChar = startChar,
+    )
 }

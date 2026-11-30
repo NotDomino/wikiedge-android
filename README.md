@@ -6,24 +6,23 @@ An offline-first Android RAG assistant pairing **on-device Gemma 4 / Gemini Nano
 
 ---
 
-## Highlights (v0.5.0)
+## Highlights (v0.6.0)
 
+- **Two Distribution Flavors (`foss` & `pixel`):**
+  - **`WikiEdge-v0.6.0-foss.apk` (100% Google-Free):** Zero Google Play Services, zero ML Kit, zero `MlKitInitProvider`, zero `datatransport` — runs standalone open-weights `.litertlm` models completely in-process on GrapheneOS, LineageOS, de-Googled phones, and any arm64 Android 12+ device.
+  - **`WikiEdge-v0.6.0-pixel.apk` (Stock Pixel + AICore):** Adds on-device Android System AICore (`Gemini Nano 4 Full E4B` / `Fast E2B`) on Tensor NPU with 0 GB extra storage alongside standalone `.litertlm` support.
+- **Verified Tappable Citations & Native Offline Article Reader:**
+  - Every inline `[WikiMed: ...]` / `[Wikipedia: ...]` citation chip is cross-checked against fetched local tool sources and deduplicated cleanly so the same source isn't repeated across every sentence or bullet.
+  - Tap any inline citation (or `Sources & tools` chip) to open the **built-in native Compose Article Reader** (zero WebView) with structured Key Facts, quick-jump section TOC chips, full selectable text, and one-tap **"Ask AI"** follow-ups.
+- **Faster, Higher-Accuracy Local RAG Engine:**
+  - **Hybrid Title + Full-Text RRF Search (`ZimSearchRanker`):** Fuses exact/core-topic title probes, `SuggestionSearcher` title hits, and Xapian full-text hits (plus parallel multi-ZIM queries and relaxed keyword fallback) so canonical articles like `Burn` or `Hypothermia` stay #1.
+  - **Single-Pass Cached Parsing & Richer Content:** Extracts structured infobox `key_facts`, preserves MediaWiki math/chemistry formulas, supports `start_char` pagination on long sections, and caches parsed articles in an LRU cache across tool calls and reader taps.
+  - **Engine Speedups & Conversational Tone:** AICore `sessionId` + `PromptPrefix` KV caching + turn-atomic history compaction; LiteRT-LM RAM-tiered `maxNumTokens`, `prefillPrefaceOnInit` + `Conversation.clone()` fast resets, and isolated tool-free one-shots; concise, conversational system prompt that cites cleanly at least once per sourced point without walls of text.
+- **98 Curated Offline Explore Questions:** Empty-chat starter cards sample randomly from a 98-question curiosity, survival, science, history, and off-grid tech bank with an instant **Shuffle ideas** button (auto-shuffling on New Chat).
 - **Guided First-Run Onboarding & Modular Knowledge Bank Catalog:**
-  - Welcoming 3-step setup walkthrough tailored to brand-new users with zero prior models, `.zim` files, or Kiwix installed (still 100% network-free — zero `INTERNET` permission).
-  - **Device-Aware AI Recommendations:** Automatically picks the smoothest AI backend for your phone — built-in Pixel AICore (0 GB extra storage), Tensor G5 NPU `.litertlm`, or RAM-aware standalone open-weights models (`Gemma 4 E4B` on 12 GB+ RAM, `Gemma 4 E2B` on 8 GB RAM, `Qwen 2.5 1.5B` on < 8 GB RAM).
-  - **Browser-Direct `.zim` Knowledge Banks (No Kiwix App Required):** Curated evergreen shelves for Quick Starter Simple Wikipedia, WikiMed, English Wikipedia (`mini`/`nopic`), iFixit repair guides, Wikivoyage travel guides, Stack Exchange Q&A, and Project Gutenberg — drop in *any* `.zim` source and the AI searches and cites across all of them.
-  - **Zero-Friction Download → Open:** Auto-detects finished browser downloads in `Download/` to auto-load your first model and auto-enable your first `.zim`, plus an optional **Copy into WikiEdge storage** (`ZimFileImporter`) fallback if All-files access is declined.
-- **Dual On-Device AI Backends:**
-  - **Standalone `.litertlm` Models (LiteRT-LM):** Runs open-weights Gemma 4 `.litertlm` bundles strictly in-process with **Tensor G5 NPU → GPU → CPU** automatic fallback and native-crash protection — ideal for GrapheneOS, non-AICore devices, zero-IPC privacy, or unlimited quota-free offline use. Includes a built-in zero-login Apache-2.0 model catalog (opens in your browser while WikiEdge stays network-free).
-  - **Built-in Pixel AI (Android System AICore):** Uses **Gemini Nano 4 Full (Gemma 4 E4B)** or **Nano 4 Fast (Gemma 4 E2B)** directly on the Tensor NPU with **0 GB extra app storage** and native `FunctionDeclaration` wiki tool calling (~23–34 tok/s on Pixel 10 Pro Tensor G5).
-- **Offline Kiwix `.zim` RAG Engine (`libkiwix` 2.7 / `libzim` 9.8):**
-  - Auto-discovers `.zim` archives across internal storage, SD cards, and USB-C drives (`Android/media/org.kiwix.kiwixmobile`, `Kiwix`, `Download`, `Documents`, etc.).
-  - Searches every enabled archive separately (`results_by_source`), cross-checks WikiMed vs. Wikipedia, flags disagreements explicitly (`Sources differ: ...`), and handles both full-section ZIMs and intro-only mini ZIMs (`full_lead`).
-  - Honest abstention when no local article exists — labels commentary as unverified base-model memory without fabricating citations.
+  - Welcoming 3-step setup walkthrough with RAM- + SoC-aware model recommendations, browser-direct evergreen `.zim` shelves (Simple Wiki, WikiMed, Wikipedia, iFixit, Wikivoyage, Stack Exchange, Project Gutenberg), download auto-detection, and `ZimFileImporter` SAF copy fallback.
 - **Swipeable 3-Pane Mobile UX (`History ◀️ Chat ▶️ Vault`):**
-  - Full-bleed edge-to-edge Chat screen with non-intrusive streaming scroll, collapsible **Sources & tools** trace chips, live `tok/s` metrics, thumb-zone **`+`** New Chat button, and **history-driven starter prompt suggestions** (plus optional on-device LLM brainstorm).
-  - **Human-first History & Summaries:** Every chat automatically saves a readable topic & subtopic recap (*"Today at 6:15 PM — You generally asked about..."*) linked straight back to the full conversation, with **Folders**, **Topic Stacks**, **Merge into 1 thread**, search, multi-select, and age/topic pruning.
-  - **Simple 1-Screen Vault:** Active model card (`tok/s`, backend, **Change model** sheet), ZIM switches right above the fold, and a live **Setup Checklist** that guides first-time setup and tucks away once all checks pass.
+  - Full-bleed edge-to-edge Chat screen, Human-first History & Summaries with Folders / Topic Stacks / Merge / Prune, and a clean 1-screen Vault.
 
 ---
 
@@ -59,12 +58,14 @@ An offline-first Android RAG assistant pairing **on-device Gemma 4 / Gemini Nano
 ### Build & Test Commands
 
 ```bash
-# Run all 122 JVM unit tests, Android Lint, and build Debug + Release APKs
-./gradlew testDebugUnitTest --rerun-tasks lintDebug assembleDebug assembleRelease
+# Run all JVM unit tests, Android Lint, and build signed Release APKs for both flavors (foss & pixel)
+./gradlew testFossDebugUnitTest testPixelDebugUnitTest --rerun-tasks lintFossDebug lintPixelDebug assembleFossRelease assemblePixelRelease
 
-# Verify 16 KB page alignment & APK signature
-"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
+# Verify 16 KB page alignment & APK signatures on both release builds
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/foss/release/app-foss-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/foss/release/app-foss-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/pixel/release/app-pixel-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/pixel/release/app-pixel-release.apk
 ```
 
 Release signing reads `keystore.properties` **outside** the repository (lookup order: `-PwikiedgeKeystoreProps=...`, env `WIKIEDGE_KEYSTORE_PROPS`, `~/.config/wikiedge-keystore/keystore.properties`). Never commit keystores or signing credentials.

@@ -2,6 +2,7 @@ package com.dom.wikiedge.ui.onboarding
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -98,6 +99,15 @@ fun OnboardingScreen(
     var step by rememberSaveable { mutableStateOf(OnboardingStep.WELCOME) }
     var autoAdvancedFromStorage by rememberSaveable { mutableStateOf(false) }
 
+    BackHandler(enabled = step != OnboardingStep.WELCOME) {
+        step = when (step) {
+            OnboardingStep.WELCOME -> OnboardingStep.WELCOME
+            OnboardingStep.STORAGE -> OnboardingStep.WELCOME
+            OnboardingStep.MODEL -> if (state.hasAllFilesAccess) OnboardingStep.WELCOME else OnboardingStep.STORAGE
+            OnboardingStep.KNOWLEDGE -> OnboardingStep.MODEL
+        }
+    }
+
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (!msg.isNullOrBlank()) {
@@ -185,6 +195,7 @@ fun OnboardingScreen(
             when (step) {
                 OnboardingStep.WELCOME -> WelcomeStepContent(
                     hasAllFilesAccess = state.hasAllFilesAccess,
+                    hasAiCore = state.aiCoreReadiness.aicoreInstalled,
                     onStart = {
                         step = if (state.hasAllFilesAccess) {
                             OnboardingStep.MODEL
@@ -268,7 +279,6 @@ fun OnboardingScreen(
             sizeBytes = blocked.sizeBytes,
             freeStorageBytes = state.freeStorageBytes,
             onGrantAllFiles = {
-                viewModel.dismissPendingBlockedZim()
                 openAllFilesAccessSettings(context)?.let { viewModel.reportUiError(it) }
             },
             onCopyIntoAppStorage = { viewModel.importPendingBlockedZim() },
@@ -336,6 +346,7 @@ private fun OnboardingTopBar(
 @Composable
 private fun WelcomeStepContent(
     hasAllFilesAccess: Boolean,
+    hasAiCore: Boolean,
     onStart: () -> Unit,
     onSkip: () -> Unit,
 ) {
@@ -373,12 +384,20 @@ private fun WelcomeStepContent(
         FeatureHighlightCard(
             icon = Icons.Rounded.CloudOff,
             title = "Zero Internet Permission",
-            body = "Your chats never leave your phone. One-time downloads happen in your phone's browser (or built-in Pixel AI).",
+            body = if (hasAiCore) {
+                "Your chats never leave your phone. One-time downloads happen in your phone's browser (or built-in Pixel AI)."
+            } else {
+                "Your chats never leave your phone. One-time model and wiki downloads happen in your phone's browser."
+            },
         )
         FeatureHighlightCard(
             icon = Icons.Rounded.Memory,
             title = "1. Activate an On-Device AI Brain",
-            body = "Use built-in Pixel AI (0 GB extra storage) or download a free open-weights Gemma model directly in your browser.",
+            body = if (hasAiCore) {
+                "Use built-in Pixel AI (0 GB extra storage) or download a free open-weights Gemma model directly in your browser."
+            } else {
+                "Download a free open-weights Gemma or Qwen .litertlm model directly in your browser — runs 100% locally with zero Google services."
+            },
         )
         FeatureHighlightCard(
             icon = Icons.AutoMirrored.Rounded.MenuBook,

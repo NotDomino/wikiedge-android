@@ -20,30 +20,63 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
+
+/**
+ * Normalizes a citation pair (`source`, `title`) into a case-insensitive, dash-normalized lookup
+ * key used to cross-check inline `[Source: Title]` chips against fetched `ToolEvent.sources`.
+ */
+fun normalizeCitationKey(source: String, title: String): String {
+    fun norm(s: String): String = s.trim()
+        .replace('\u2013', '-')
+        .replace('\u2014', '-')
+        .replace('\u2212', '-')
+        .lowercase(Locale.ROOT)
+    return "${norm(source)}|${norm(title)}"
+}
+
+/**
+ * Parses a `ToolEvent.sources` string (`"WikiMed: Hypothermia"`) into `(source, title)`.
+ */
+fun parseToolSourceEntry(entry: String): Pair<String, String>? {
+    val idx = entry.indexOf(':')
+    if (idx <= 0 || idx >= entry.lastIndex) return null
+    val source = entry.substring(0, idx).trim()
+    val title = entry.substring(idx + 1).trim()
+    if (source.isEmpty() || title.isEmpty()) return null
+    return source to title
+}
 
 /**
  * Offline Compose Markdown renderer using [MarkdownParser] and [AnnotatedString].
- * Safe for live token-by-token streaming.
+ * Safe for live token-by-token streaming; supports verified, tappable `[Source: Title]` chips.
  */
 @Composable
 fun MarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    verifiedCitations: Set<String> = emptySet(),
+    onCitationClick: ((source: String, title: String) -> Unit)? = null,
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val palette = remember(colorScheme) {
@@ -54,137 +87,143 @@ fun MarkdownText(
             wikimedChipFg = colorScheme.onSecondaryContainer,
             wikiChipBg = colorScheme.primaryContainer,
             wikiChipFg = colorScheme.onPrimaryContainer,
+            unverifiedChipBg = colorScheme.surfaceVariant,
+            unverifiedChipFg = colorScheme.onSurfaceVariant,
         )
     }
 
-    val blocks = remember(markdown) { MarkdownParser.parse(markdown) }
+    val blocks = remember(markdown) {
+        MarkdownParser.deduplicateBlockCitations(MarkdownParser.parse(markdown))
+    }
 
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        for (block in blocks) {
-            when (block) {
-                is MarkdownBlock.Heading -> {
-                    val style = headingStyle(block.level)
-                    val annotated = remember(block.spans, palette) {
-                        buildSpanAnnotatedString(block.spans, palette)
-                    }
-                    Text(
-                        text = annotated,
-                        style = style,
-                        color = if (block.level <= 2) colorScheme.primary else textColor,
-                        modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
-                    )
-                }
-
-                is MarkdownBlock.Paragraph -> {
-                    val annotated = remember(block.spans, palette) {
-                        buildSpanAnnotatedString(block.spans, palette)
-                    }
-                    Text(
-                        text = annotated,
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                        color = textColor,
-                    )
-                }
-
-                is MarkdownBlock.BulletItem -> {
-                    val annotated = remember(block.spans, palette) {
-                        buildSpanAnnotatedString(block.spans, palette)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = (block.indent.coerceAtMost(4) * 14).dp),
-                    ) {
+        blocks.forEachIndexed { index, block ->
+            key(index, block::class) {
+                when (block) {
+                    is MarkdownBlock.Heading -> {
+                        val style = headingStyle(block.level)
+                        val annotated = remember(block.spans, palette, verifiedCitations, onCitationClick) {
+                            buildSpanAnnotatedString(block.spans, palette, verifiedCitations, onCitationClick)
+                        }
                         Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 22.sp,
-                            ),
-                            color = colorScheme.primary,
-                            modifier = Modifier.width(16.dp),
+                            text = annotated,
+                            style = style,
+                            color = if (block.level <= 2) colorScheme.primary else textColor,
+                            modifier = Modifier.padding(top = if (block.level <= 2) 4.dp else 2.dp),
                         )
+                    }
+
+                    is MarkdownBlock.Paragraph -> {
+                        val annotated = remember(block.spans, palette, verifiedCitations, onCitationClick) {
+                            buildSpanAnnotatedString(block.spans, palette, verifiedCitations, onCitationClick)
+                        }
                         Text(
                             text = annotated,
                             style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
                             color = textColor,
-                            modifier = Modifier.weight(1f),
                         )
                     }
-                }
 
-                is MarkdownBlock.NumberedItem -> {
-                    val annotated = remember(block.spans, palette) {
-                        buildSpanAnnotatedString(block.spans, palette)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = (block.indent.coerceAtMost(4) * 14).dp),
-                    ) {
-                        Text(
-                            text = "${block.number}.",
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 22.sp,
-                            ),
-                            color = colorScheme.primary,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        Text(
-                            text = annotated,
-                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
-                            color = textColor,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-
-                is MarkdownBlock.BlockQuote -> {
-                    val annotated = remember(block.spans, palette) {
-                        buildSpanAnnotatedString(block.spans, palette)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(vertical = 2.dp),
-                    ) {
-                        Box(
+                    is MarkdownBlock.BulletItem -> {
+                        val annotated = remember(block.spans, palette, verifiedCitations, onCitationClick) {
+                            buildSpanAnnotatedString(block.spans, palette, verifiedCitations, onCitationClick)
+                        }
+                        Row(
                             modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(colorScheme.primary.copy(alpha = 0.7f)),
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = annotated,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontStyle = FontStyle.Italic,
-                                lineHeight = 21.sp,
-                            ),
-                            color = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
+                                .fillMaxWidth()
+                                .padding(start = (block.indent.coerceAtMost(4) * 14).dp),
+                        ) {
+                            Text(
+                                text = "•",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 22.sp,
+                                ),
+                                color = colorScheme.primary,
+                                modifier = Modifier.width(16.dp),
+                            )
+                            Text(
+                                text = annotated,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = textColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    is MarkdownBlock.NumberedItem -> {
+                        val annotated = remember(block.spans, palette, verifiedCitations, onCitationClick) {
+                            buildSpanAnnotatedString(block.spans, palette, verifiedCitations, onCitationClick)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = (block.indent.coerceAtMost(4) * 14).dp),
+                        ) {
+                            Text(
+                                text = "${block.number}.",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 22.sp,
+                                ),
+                                color = colorScheme.primary,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            Text(
+                                text = annotated,
+                                style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 22.sp),
+                                color = textColor,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    is MarkdownBlock.BlockQuote -> {
+                        val annotated = remember(block.spans, palette, verifiedCitations, onCitationClick) {
+                            buildSpanAnnotatedString(block.spans, palette, verifiedCitations, onCitationClick)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min)
+                                .padding(vertical = 2.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(3.dp)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(colorScheme.primary.copy(alpha = 0.7f)),
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = annotated,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontStyle = FontStyle.Italic,
+                                    lineHeight = 21.sp,
+                                ),
+                                color = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+
+                    is MarkdownBlock.CodeBlock -> {
+                        CodeBlockView(
+                            language = block.language,
+                            code = block.code,
                         )
                     }
-                }
 
-                is MarkdownBlock.CodeBlock -> {
-                    CodeBlockView(
-                        language = block.language,
-                        code = block.code,
-                    )
-                }
-
-                MarkdownBlock.HorizontalRule -> {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(vertical = 4.dp),
-                        color = colorScheme.outline.copy(alpha = 0.6f),
-                    )
+                    MarkdownBlock.HorizontalRule -> {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = colorScheme.outline.copy(alpha = 0.6f),
+                        )
+                    }
                 }
             }
         }
@@ -248,35 +287,41 @@ private data class MarkdownPalette(
     val wikimedChipFg: Color,
     val wikiChipBg: Color,
     val wikiChipFg: Color,
+    val unverifiedChipBg: Color,
+    val unverifiedChipFg: Color,
 )
 
 private fun buildSpanAnnotatedString(
     spans: List<InlineSpan>,
     palette: MarkdownPalette,
+    verifiedCitations: Set<String>,
+    onCitationClick: ((source: String, title: String) -> Unit)?,
 ): AnnotatedString = buildAnnotatedString {
-    appendSpans(spans, palette)
+    appendSpans(spans, palette, verifiedCitations, onCitationClick)
 }
 
 private fun AnnotatedString.Builder.appendSpans(
     spans: List<InlineSpan>,
     palette: MarkdownPalette,
+    verifiedCitations: Set<String>,
+    onCitationClick: ((source: String, title: String) -> Unit)?,
 ) {
     for (span in spans) {
         when (span) {
             is InlineSpan.Plain -> append(span.text)
             is InlineSpan.Bold -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    appendSpans(span.children, palette)
+                    appendSpans(span.children, palette, verifiedCitations, onCitationClick)
                 }
             }
             is InlineSpan.Italic -> {
                 withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                    appendSpans(span.children, palette)
+                    appendSpans(span.children, palette, verifiedCitations, onCitationClick)
                 }
             }
             is InlineSpan.BoldItalic -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)) {
-                    appendSpans(span.children, palette)
+                    appendSpans(span.children, palette, verifiedCitations, onCitationClick)
                 }
             }
             is InlineSpan.InlineCode -> {
@@ -294,18 +339,46 @@ private fun AnnotatedString.Builder.appendSpans(
                 }
             }
             is InlineSpan.Citation -> {
+                val key = normalizeCitationKey(span.source, span.title)
+                val isVerified = verifiedCitations.isEmpty() || key in verifiedCitations
                 val isMed = span.source.contains("med", ignoreCase = true)
-                val bg = if (isMed) palette.wikimedChipBg else palette.wikiChipBg
-                val fg = if (isMed) palette.wikimedChipFg else palette.wikiChipFg
-                withStyle(
-                    SpanStyle(
-                        background = bg,
-                        color = fg,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.5.sp,
+                val bg = when {
+                    !isVerified -> palette.unverifiedChipBg
+                    isMed -> palette.wikimedChipBg
+                    else -> palette.wikiChipBg
+                }
+                val fg = when {
+                    !isVerified -> palette.unverifiedChipFg
+                    isMed -> palette.wikimedChipFg
+                    else -> palette.wikiChipFg
+                }
+                val chipStyle = SpanStyle(
+                    background = bg,
+                    color = fg,
+                    fontWeight = if (isVerified) FontWeight.SemiBold else FontWeight.Medium,
+                    fontSize = 12.5.sp,
+                    textDecoration = if (onCitationClick != null) TextDecoration.Underline else TextDecoration.None,
+                )
+                val label = if (isVerified) {
+                    "\u00A0[${span.source}: ${span.title}]\u00A0"
+                } else {
+                    "\u00A0[${span.source}: ${span.title} ?]\u00A0"
+                }
+                if (onCitationClick != null) {
+                    val link = LinkAnnotation.Clickable(
+                        tag = "citation:$key",
+                        styles = TextLinkStyles(style = chipStyle),
+                        linkInteractionListener = {
+                            onCitationClick(span.source, span.title)
+                        },
                     )
-                ) {
-                    append("\u00A0[${span.source}: ${span.title}]\u00A0")
+                    withLink(link) {
+                        append(label)
+                    }
+                } else {
+                    withStyle(chipStyle) {
+                        append(label)
+                    }
                 }
             }
         }

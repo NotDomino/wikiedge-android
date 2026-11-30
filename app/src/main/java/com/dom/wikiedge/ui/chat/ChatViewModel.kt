@@ -49,6 +49,7 @@ data class ChatUiState(
     val suggestedPrompts: List<String> = emptyList(),
     val hasHistoryForSuggestions: Boolean = false,
     val isRefreshingSuggestions: Boolean = false,
+    val articleReader: ArticleReaderState? = null,
     val errorBanner: String? = null,
 ) {
     val isModelReady: Boolean
@@ -67,12 +68,15 @@ class ChatViewModel(
         ChatUiState(
             modelState = llmManager.modelState.value,
             metrics = llmManager.metrics.value,
+            suggestedPrompts = PromptSuggestionEngine.pickRandomQuestions(limit = 3),
         )
     )
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
 
     private var generationJob: Job? = null
     private var suggestionJob: Job? = null
+    private var offlineSuggestionsJob: Job? = null
+    private var articleReaderJob: Job? = null
     private var activeAssistantMessageId: String? = null
     private var currentSessionId: String = UUID.randomUUID().toString()
     private var sessionSavedOnce: Boolean = false
@@ -82,15 +86,22 @@ class ChatViewModel(
         viewModelScope.launch {
             historyRepository.snapshot.collect { snap ->
                 if (sessionSavedOnce && !_uiState.value.isGenerating) {
-                    val stillExists = snap.sessions.any { it.id == currentSessionId }
-                    if (!stillExists) {
+                    val existing = snap.sessions.firstOrNull { it.id == currentSessionId }
+                    if (existing == null) {
                         currentSessionId = UUID.randomUUID().toString()
                         sessionSavedOnce = false
                         needsRestoredContextPreamble = false
                         _uiState.update { it.copy(messages = emptyList(), errorBanner = null) }
+                        resetLlmConversationAsync()
+                    } else if (existing.messages.size != _uiState.value.messages.size) {
+                        // Sync in-memory messages if History merged another session into this open thread.
+                        needsRestoredContextPreamble = true
+                        _uiState.update {
+                            it.copy(messages = existing.messages.map { m -> m.toChatMessage() })
+                        }
                     }
                 }
-                rebuildOfflineSuggestions(snap.sessions, _uiState.value.enabledZimLabels)
+                _uiState.update { it.copy(hasHistoryForSuggestions = snap.sessions.isNotEmpty()) }
             }
         }
 
@@ -122,7 +133,6 @@ class ChatViewModel(
                         enabledZimLabels = labels,
                     )
                 }
-                rebuildOfflineSuggestions(historyRepository.snapshot.value.sessions, labels)
             }
         }
 
@@ -150,7 +160,6 @@ class ChatViewModel(
         // If the user starts a real prompt while brainstorming ideas, cancel brainstorming cleanly.
         if (suggestionJob?.isActive == true) {
             suggestionJob?.cancel()
-            runCatching { llmManager.cancelGeneration() }
             _uiState.update { it.copy(isRefreshingSuggestions = false) }
         }
 
@@ -291,13 +300,66 @@ class ChatViewModel(
             )
         }
 
-        if (llmManager.modelState.value is ModelState.Ready) {
-            viewModelScope.launch {
-                try {
-                    withContext(Dispatchers.IO) {
-                        llmManager.newConversation()
-                    }
-                } catch (t: Throwable) {
+        shuffleSuggestions()
+        resetLlmConversationAsync(reportError = true)
+    }
+
+    /**
+     * Opens an offline ZIM article in the native in-app Article Reader sheet when the user taps
+     * a citation chip (`[WikiMed: Hypothermia]`) or source chip.
+     */
+    fun openCitationArticle(source: String, title: String) {
+        val cleanTitle = title.trim()
+        val cleanSource = source.trim()
+        if (cleanTitle.isEmpty()) return
+
+        articleReaderJob?.cancel()
+        _uiState.update {
+            it.copy(articleReader = ArticleReaderState.Loading(source = cleanSource, title = cleanTitle))
+        }
+        articleReaderJob = viewModelScope.launch {
+            val lookup = withContext(Dispatchers.IO) {
+                zimRepository.getParsedArticle(
+                    titleOrPath = cleanTitle,
+                    source = cleanSource.ifBlank { null },
+                )
+            }
+            val parsed = lookup.parsed
+            val resolvedTitle = lookup.title
+            val resolvedSource = lookup.sourceLabel
+            val readerState = if (parsed != null && resolvedTitle != null && resolvedSource != null) {
+                ArticleReaderState.Loaded(
+                    title = resolvedTitle,
+                    sourceLabel = resolvedSource,
+                    parsed = parsed,
+                    sourceFallback = lookup.sourceFallback,
+                )
+            } else {
+                ArticleReaderState.NotFound(
+                    source = cleanSource,
+                    title = cleanTitle,
+                    message = lookup.error
+                        ?: "Could not find '$cleanTitle' in your enabled offline ZIM archives. Make sure the archive is enabled in Vault.",
+                )
+            }
+            _uiState.update { it.copy(articleReader = readerState) }
+        }
+    }
+
+    fun dismissArticleReader() {
+        articleReaderJob?.cancel()
+        _uiState.update { it.copy(articleReader = null) }
+    }
+
+    private fun resetLlmConversationAsync(reportError: Boolean = false) {
+        if (llmManager.modelState.value !is ModelState.Ready) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    llmManager.newConversation()
+                }
+            } catch (t: Throwable) {
+                if (reportError) {
                     _uiState.update {
                         it.copy(
                             errorBanner = "Could not reset conversation: ${t.message ?: t.javaClass.simpleName}",
@@ -376,109 +438,56 @@ class ChatViewModel(
     private fun persistCurrentSession(messages: List<ChatMessage>) {
         if (messages.none { it.role == MessageRole.USER && it.text.isNotBlank() }) return
         val sessionId = currentSessionId
-        sessionSavedOnce = true
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { historyRepository.upsertSession(sessionId, messages) }
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { historyRepository.upsertSession(sessionId, messages) }.isSuccess
+            }
+            if (saved && currentSessionId == sessionId) {
+                sessionSavedOnce = true
+            }
         }
     }
 
     /**
-     * Optional on-device LLM brainstorm: feeds compact topic/subtopic snippets (~40 tokens) to the
-     * active model to suggest 3 tailored curiosity prompts, caches them for the current history
-     * fingerprint, and resets the LLM conversation so the next real chat stays spotless.
+     * Instantly shuffles 3 fresh random questions from [PromptSuggestionEngine.CURATED_EXPLORE_QUESTIONS],
+     * avoiding the currently shown prompts and questions the user already asked recently.
      */
-    fun refreshAiSuggestions() {
-        val state = _uiState.value
-        val sessions = historyRepository.snapshot.value.sessions
-        if (state.isGenerating || state.isRefreshingSuggestions || !state.isModelReady ||
-            state.messages.isNotEmpty() || sessions.isEmpty()
-        ) {
-            return
-        }
-        val fingerprint = historyFingerprint(sessions)
-        val prompt = PromptSuggestionEngine.buildLlmSuggestionPrompt(sessions)
-
-        suggestionJob?.cancel()
-        suggestionJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshingSuggestions = true) }
-            try {
-                val collected = StringBuilder()
-                llmManager.sendMessage(prompt).collect { chunk ->
-                    if (chunk is ChatChunk.Delta) {
-                        collected.append(chunk.text)
-                    }
-                }
-                val parsed = PromptSuggestionEngine.parseLlmSuggestions(collected.toString())
-                if (parsed.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        vaultPreferences.saveCachedAiSuggestions(fingerprint, parsed)
-                    }
-                    _uiState.update { it.copy(suggestedPrompts = parsed) }
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                // Keep offline ZIM+history suggestions intact if model is busy or hits quota.
-            } finally {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        llmManager.newConversation()
-                    }
-                }
-                _uiState.update { it.copy(isRefreshingSuggestions = false) }
-            }
-        }
+    fun shuffleSuggestions() {
+        val currentShown = _uiState.value.suggestedPrompts
+        val recentlyAsked = historyRepository.snapshot.value.sessions
+            .take(10)
+            .flatMap { it.userQuestions }
+        val exclude = (currentShown + recentlyAsked).toSet()
+        val next = PromptSuggestionEngine.pickRandomQuestions(limit = 3, exclude = exclude)
+        _uiState.update { it.copy(suggestedPrompts = next, isRefreshingSuggestions = false) }
     }
 
-    private fun rebuildOfflineSuggestions(
-        sessions: List<ChatSessionRecord>,
-        enabledZimLabels: List<String>,
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val fingerprint = historyFingerprint(sessions)
-            val cached = if (sessions.isNotEmpty()) {
-                vaultPreferences.getCachedAiSuggestions(fingerprint)
-            } else {
-                null
-            }
-            val suggestions = cached ?: PromptSuggestionEngine.generateOfflineSuggestions(
-                sessions = sessions,
-                enabledZimLabels = enabledZimLabels,
-                relatedTitlesProvider = { topic ->
-                    runCatching {
-                        zimRepository.searchGrouped(topic, perArchive = 4)
-                            .flatMap { it.hits }
-                            .map { it.title }
-                    }.getOrDefault(emptyList())
-                },
-            )
-            _uiState.update {
-                it.copy(
-                    suggestedPrompts = suggestions,
-                    hasHistoryForSuggestions = sessions.isNotEmpty(),
-                )
-            }
-        }
-    }
-
-    private fun historyFingerprint(sessions: List<ChatSessionRecord>): String =
-        sessions.take(3).joinToString("|") { "${it.id}:${it.updatedAtMs}" }
+    /** Back-compat alias wired from empty-chat shuffle button. */
+    fun refreshAiSuggestions() = shuffleSuggestions()
 
     private fun buildContinuationPrompt(
         priorMessages: List<ChatMessage>,
         followUp: String,
     ): String {
-        val recent = priorMessages.takeLast(4).joinToString("\n") { msg ->
+        val recent = priorMessages.takeLast(6).joinToString("\n") { msg ->
             val speaker = if (msg.role == MessageRole.USER) "User" else "Assistant"
-            val snippet = msg.text.replace(Regex("\\s+"), " ").trim().take(260)
-            "$speaker: $snippet"
+            val snippet = WHITESPACE_REGEX.replace(msg.text, " ").trim().take(400)
+            val sources = msg.toolEvents.flatMap { it.sources }.distinct().take(4)
+            val srcSuffix = if (sources.isNotEmpty()) " [Cited: ${sources.joinToString(", ")}]" else ""
+            "$speaker: $snippet$srcSuffix"
         }
         return "Earlier in this conversation:\n$recent\n\nFollow-up question: $followUp"
     }
 
     override fun onCleared() {
+        articleReaderJob?.cancel()
+        offlineSuggestionsJob?.cancel()
         suggestionJob?.cancel()
         stopGeneration()
         super.onCleared()
+    }
+
+    companion object {
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

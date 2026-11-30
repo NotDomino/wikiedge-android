@@ -274,6 +274,7 @@ fun VaultScreen(
                     metrics = state.metrics,
                     importProgress = state.importProgress,
                     quickLoadModel = quickLoadModel,
+                    hasAiCore = state.aiCoreReadiness.aicoreInstalled,
                     gpuDisabled = state.gpuDisabled,
                     npuDisabled = state.npuDisabled,
                     onQuickLoadModel = { quickLoadModel?.let { viewModel.loadModel(it) } },
@@ -481,7 +482,6 @@ fun VaultScreen(
             sizeBytes = blocked.sizeBytes,
             freeStorageBytes = state.freeStorageBytes,
             onGrantAllFiles = {
-                viewModel.dismissPendingBlockedZim()
                 openAllFilesAccessSettings(context)?.let { viewModel.reportUiError(it) }
             },
             onCopyIntoAppStorage = { viewModel.importPendingBlockedZim() },
@@ -555,6 +555,7 @@ private fun ActiveModelCard(
     metrics: Metrics,
     importProgress: ImportProgress.Copying?,
     quickLoadModel: DiscoveredModel?,
+    hasAiCore: Boolean,
     gpuDisabled: Boolean,
     npuDisabled: Boolean,
     onQuickLoadModel: () -> Unit,
@@ -823,7 +824,11 @@ private fun ActiveModelCard(
                         }
                     } else {
                         Text(
-                            text = "Choose built-in Pixel AI (0 GB extra storage) or download a free standalone .litertlm model.",
+                            text = if (hasAiCore) {
+                                "Choose built-in Pixel AI (0 GB extra storage) or download a free standalone .litertlm model."
+                            } else {
+                                "Download or select a free standalone .litertlm model to run 100% on-device."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colorScheme.onSurfaceVariant,
                         )
@@ -1300,11 +1305,19 @@ private fun SetupAndStorageSheet(
                 }
             }
 
-            Text(
-                text = "Note: Pixel AICore runs locally on the NPU (0 GB app storage) with a daily battery quota and built-in safety filters. Switch to any standalone .litertlm model anytime via Change model.",
-                style = MaterialTheme.typography.labelSmall,
-                color = colorScheme.onSurfaceVariant,
-            )
+            if (state.aiCoreReadiness.aicoreInstalled) {
+                Text(
+                    text = "Note: Pixel AICore runs locally on the NPU (0 GB app storage) with a daily battery quota and built-in safety filters. Switch to any standalone .litertlm model anytime via Change model.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(
+                    text = "Standalone .litertlm models run 100% inside WikiEdge with zero Google services, zero daily quota, and automatic NPU → GPU → CPU acceleration.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                )
+            }
 
             HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.35f))
 

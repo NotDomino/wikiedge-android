@@ -94,6 +94,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dom.wikiedge.llm.Metrics
 import com.dom.wikiedge.llm.ModelState
 import com.dom.wikiedge.ui.markdown.MarkdownText
+import com.dom.wikiedge.ui.markdown.normalizeCitationKey
+import com.dom.wikiedge.ui.markdown.parseToolSourceEntry
 import com.dom.wikiedge.zim.ToolEvent
 import java.util.Locale
 
@@ -103,8 +105,8 @@ fun ChatScreen(
     viewModel: ChatViewModel,
     onNavigateToHistory: () -> Unit,
     onNavigateToVault: () -> Unit,
-    vaultNeedsAttention: Boolean = false,
     modifier: Modifier = Modifier,
+    vaultNeedsAttention: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var inputText by rememberSaveable { mutableStateOf("") }
@@ -125,9 +127,9 @@ fun ChatScreen(
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to !listState.canScrollForward }
             .collect { (inProgress, atBottom) ->
-                if (inProgress || !atBottom) {
-                    stickToBottom = atBottom
-                } else {
+                if (inProgress && !atBottom) {
+                    stickToBottom = false
+                } else if (atBottom) {
                     stickToBottom = true
                 }
             }
@@ -264,7 +266,12 @@ fun ChatScreen(
                     ) { message ->
                         when (message.role) {
                             MessageRole.USER -> UserMessageBubble(message = message)
-                            MessageRole.ASSISTANT -> AssistantMessageCard(message = message)
+                            MessageRole.ASSISTANT -> AssistantMessageCard(
+                                message = message,
+                                onCitationClick = { source, title ->
+                                    viewModel.openCitationArticle(source, title)
+                                },
+                            )
                         }
                     }
                     item(key = "bottom_anchor") {
@@ -321,6 +328,20 @@ fun ChatScreen(
                 viewModel.clearChat()
             },
             onOpenVault = onNavigateToVault,
+        )
+    }
+
+    state.articleReader?.let { readerState ->
+        ArticleReaderSheet(
+            state = readerState,
+            canAskAi = state.isModelReady && !state.isGenerating,
+            onAskAboutArticle = { prompt ->
+                viewModel.dismissArticleReader()
+                if (state.isModelReady && !state.isGenerating) {
+                    viewModel.sendMessage(prompt)
+                }
+            },
+            onDismiss = { viewModel.dismissArticleReader() },
         )
     }
 }
@@ -523,58 +544,60 @@ private fun ChatEmptyState(
         } else {
             val suggestions = suggestedPrompts.ifEmpty {
                 listOf(
-                    "How do you recognize and treat hypothermia?",
-                    "How can I purify drinking water in the field?",
-                    "First aid steps for a severe burn",
+                    "Why does ancient Roman marine concrete get stronger in saltwater while modern concrete crumbles?",
+                    "How does a pistol shrimp snap its claw to create a cavitation bubble nearly as hot as the Sun's surface?",
+                    "Why can rewarming a severely hypothermic person's arms and legs too fast trigger cardiac arrest?",
                 )
             }
             Column(
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 for (prompt in suggestions) {
-                    AssistChip(
+                    Surface(
                         onClick = { onPickPrompt(prompt) },
-                        label = {
-                            Text(
-                                text = prompt,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        },
-                        leadingIcon = {
+                        color = colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = null,
+                                tint = colorScheme.primary,
                                 modifier = Modifier.size(16.dp),
                             )
-                        },
-                    )
-                }
-
-                if (hasHistoryForSuggestions) {
-                    TextButton(
-                        onClick = onRefreshSuggestions,
-                        enabled = !isRefreshingSuggestions,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                    ) {
-                        if (isRefreshingSuggestions) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
+                            Text(
+                                text = prompt,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colorScheme.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Brainstorming ideas…", style = MaterialTheme.typography.labelSmall)
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = null,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("New ideas from history", style = MaterialTheme.typography.labelSmall)
                         }
                     }
+                }
+
+                TextButton(
+                    onClick = onRefreshSuggestions,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Shuffle ideas", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -611,12 +634,22 @@ private fun UserMessageBubble(message: ChatMessage) {
 }
 
 @Composable
-private fun AssistantMessageCard(message: ChatMessage) {
+private fun AssistantMessageCard(
+    message: ChatMessage,
+    onCitationClick: (source: String, title: String) -> Unit,
+) {
     val colorScheme = MaterialTheme.colorScheme
     val borderColor = if (message.isError) {
         colorScheme.error.copy(alpha = 0.7f)
     } else {
         colorScheme.outline.copy(alpha = 0.45f)
+    }
+    val verifiedCitations = remember(message.toolEvents) {
+        message.toolEvents
+            .flatMap { it.sources }
+            .mapNotNull { parseToolSourceEntry(it) }
+            .map { (src, title) -> normalizeCitationKey(src, title) }
+            .toSet()
     }
 
     Surface(
@@ -635,15 +668,30 @@ private fun AssistantMessageCard(message: ChatMessage) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (message.toolEvents.isNotEmpty()) {
-                ToolEventsSection(toolEvents = message.toolEvents)
+                ToolEventsSection(
+                    toolEvents = message.toolEvents,
+                    onOpenSource = onCitationClick,
+                )
             }
 
             if (message.text.isNotEmpty()) {
-                SelectionContainer {
+                val textColor = if (message.isError) colorScheme.error else colorScheme.onSurface
+                if (message.isStreaming) {
                     MarkdownText(
                         markdown = message.text,
-                        textColor = if (message.isError) colorScheme.error else colorScheme.onSurface,
+                        textColor = textColor,
+                        verifiedCitations = verifiedCitations,
+                        onCitationClick = onCitationClick,
                     )
+                } else {
+                    SelectionContainer {
+                        MarkdownText(
+                            markdown = message.text,
+                            textColor = textColor,
+                            verifiedCitations = verifiedCitations,
+                            onCitationClick = onCitationClick,
+                        )
+                    }
                 }
             } else if (message.isStreaming) {
                 val statusText = if (message.toolEvents.isNotEmpty()) {
@@ -673,7 +721,10 @@ private fun AssistantMessageCard(message: ChatMessage) {
 }
 
 @Composable
-private fun ToolEventsSection(toolEvents: List<ToolEvent>) {
+private fun ToolEventsSection(
+    toolEvents: List<ToolEvent>,
+    onOpenSource: (source: String, title: String) -> Unit,
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val colorScheme = MaterialTheme.colorScheme
     val uniqueSources = remember(toolEvents) {
@@ -726,8 +777,15 @@ private fun ToolEventsSection(toolEvents: List<ToolEvent>) {
 
             for (source in uniqueSources.take(4)) {
                 val isMed = source.startsWith("WikiMed", ignoreCase = true)
+                val parsedSource = parseToolSourceEntry(source)
                 AssistChip(
-                    onClick = { expanded = !expanded },
+                    onClick = {
+                        if (parsedSource != null) {
+                            onOpenSource(parsedSource.first, parsedSource.second)
+                        } else {
+                            expanded = !expanded
+                        }
+                    },
                     label = {
                         Text(
                             text = source,

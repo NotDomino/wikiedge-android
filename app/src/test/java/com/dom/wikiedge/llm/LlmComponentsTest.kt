@@ -260,6 +260,15 @@ class LlmComponentsTest {
     }
 
     @Test
+    fun chooseMaxNumTokensScalesWithDeviceRam() {
+        val gib = 1024L * 1024L * 1024L
+        assertEquals(8192, LlmManager.chooseMaxNumTokens(12L * gib))
+        assertEquals(4096, LlmManager.chooseMaxNumTokens(8L * gib))
+        assertEquals(2048, LlmManager.chooseMaxNumTokens(4L * gib))
+        assertEquals(4096, LlmManager.chooseMaxNumTokens(0L))
+    }
+
+    @Test
     fun planBackendOrderSkipsGpuWhenDisabled() {
         assertEquals(
             listOf(LlmManager.BACKEND_NPU, LlmManager.BACKEND_CPU),

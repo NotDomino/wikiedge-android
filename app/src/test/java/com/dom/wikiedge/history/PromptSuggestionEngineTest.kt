@@ -70,4 +70,27 @@ class PromptSuggestionEngineTest {
             parsed,
         )
     }
+
+    @Test
+    fun pickRandomQuestions_returnsDistinctFreshQuestionsAvoidingExcluded() {
+        assertTrue(PromptSuggestionEngine.CURATED_EXPLORE_QUESTIONS.size >= 95)
+
+        val firstBatch = PromptSuggestionEngine.pickRandomQuestions(
+            limit = 3,
+            random = kotlin.random.Random(42),
+        )
+        assertEquals(3, firstBatch.size)
+        assertEquals(3, firstBatch.toSet().size)
+
+        val secondBatch = PromptSuggestionEngine.pickRandomQuestions(
+            limit = 3,
+            exclude = firstBatch.toSet(),
+            random = kotlin.random.Random(42),
+        )
+        assertEquals(3, secondBatch.size)
+        assertTrue(
+            "Second batch should avoid excluded items from first batch",
+            secondBatch.none { it in firstBatch },
+        )
+    }
 }

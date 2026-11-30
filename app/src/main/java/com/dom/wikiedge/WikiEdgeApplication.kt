@@ -14,4 +14,18 @@ class WikiEdgeApplication : Application() {
         super.onCreate()
         container = AppContainer(this)
     }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (this::container.isInitialized && level >= TRIM_MEMORY_BACKGROUND) {
+            container.zimRepository.trimCaches()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        if (this::container.isInitialized) {
+            container.zimRepository.trimCaches()
+        }
+    }
 }

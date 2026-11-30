@@ -123,10 +123,11 @@ class WikiToolEngine(
                 return errorJson(msg, "articleTitle" to articleTitle)
             }
 
-            val lookup = repository.getArticle(trimmed, source.ifBlank { null })
-            val article = lookup.article
+            val lookup = repository.getParsedArticle(trimmed, source.ifBlank { null })
+            val parsed = lookup.parsed
+            val resolvedTitle = lookup.title
             val sourceLabel = lookup.sourceLabel
-            if (article == null || sourceLabel == null) {
+            if (parsed == null || resolvedTitle == null || sourceLabel == null) {
                 val msg = lookup.error ?: "Article '$trimmed' not found."
                 emitEvent(
                     toolName = TOOL_GET_ARTICLE_OUTLINE,
@@ -138,39 +139,46 @@ class WikiToolEngine(
                 return errorJson(msg, "articleTitle" to trimmed)
             }
 
-            val outline = ArticleParser.extractOutline(article.html)
             val headingsArray = JSONArray()
-            for (heading in outline.headings) {
+            for (heading in parsed.headings) {
                 headingsArray.put(heading)
             }
 
             val payload = JSONObject()
-                .put("title", article.title)
+                .put("title", resolvedTitle)
                 .put("source", sourceLabel)
-                .put("intro", outline.intro)
+                .put("intro", parsed.intro)
                 .put("headings", headingsArray)
-                .put("citation", "[$sourceLabel: ${article.title}]")
+                .put("citation", "[$sourceLabel: $resolvedTitle]")
 
-            if (outline.headings.isEmpty()) {
-                val (fullLead, truncated) = ArticleParser.extractFullLead(
-                    html = article.html,
+            val keyFacts = parsed.formatKeyFactsSummary()
+            if (keyFacts.isNotBlank()) {
+                payload.put("key_facts", keyFacts)
+            }
+            if (lookup.sourceFallback) {
+                payload.put("source_fallback", true)
+            }
+
+            if (parsed.headings.isEmpty()) {
+                val (fullLead, truncated) = ArticleParser.truncateWithMarker(
+                    text = parsed.fullLead,
                     maxChars = ArticleParser.MAX_SECTION_CHARS,
                 )
-                if (fullLead.length > outline.intro.length) {
+                if (fullLead.length > parsed.intro.length) {
                     payload.put("full_lead", fullLead)
                     payload.put("full_lead_truncated", truncated)
                 }
             }
 
-            val citation = "$sourceLabel: ${article.title}"
+            val citation = "$sourceLabel: $resolvedTitle"
             val preview = buildString {
                 append(citation)
                 append(" — ")
-                append(outline.headings.size)
+                append(parsed.headings.size)
                 append(" sections")
-                if (outline.intro.isNotBlank()) {
+                if (parsed.intro.isNotBlank()) {
                     append(": ")
-                    append(outline.intro)
+                    append(parsed.intro)
                 }
             }
 
@@ -195,11 +203,18 @@ class WikiToolEngine(
         }
     }
 
-    fun readArticleSection(articleTitle: String, sectionHeading: String, source: String = ""): String {
+    fun readArticleSection(
+        articleTitle: String,
+        sectionHeading: String,
+        source: String = "",
+        startChar: Int = 0,
+    ): String {
+        val safeStartChar = startChar.coerceAtLeast(0)
         val args = buildMap<String, Any?> {
             put("articleTitle", articleTitle)
             put("sectionHeading", sectionHeading)
             if (source.isNotBlank()) put("source", source)
+            if (safeStartChar > 0) put("startChar", safeStartChar)
         }
 
         return try {
@@ -221,10 +236,11 @@ class WikiToolEngine(
                 )
             }
 
-            val lookup = repository.getArticle(trimmedTitle, source.ifBlank { null })
-            val article = lookup.article
+            val lookup = repository.getParsedArticle(trimmedTitle, source.ifBlank { null })
+            val parsed = lookup.parsed
+            val resolvedTitle = lookup.title
             val sourceLabel = lookup.sourceLabel
-            if (article == null || sourceLabel == null) {
+            if (parsed == null || resolvedTitle == null || sourceLabel == null) {
                 val msg = lookup.error ?: "Article '$trimmedTitle' not found."
                 emitEvent(
                     toolName = TOOL_READ_ARTICLE_SECTION,
@@ -240,36 +256,36 @@ class WikiToolEngine(
                 )
             }
 
-            val section = ArticleParser.extractSection(
-                html = article.html,
+            val section = parsed.extractSection(
                 sectionHeading = trimmedHeading,
                 maxChars = ArticleParser.MAX_SECTION_CHARS,
+                startChar = safeStartChar,
             )
             if (section == null) {
-                val available = ArticleParser.extractOutline(article.html).headings
+                val available = parsed.headings
                 val availableJson = JSONArray().apply { available.forEach { put(it) } }
                 val msg = if (available.isEmpty()) {
-                    "Article '${article.title}' has no sections in this archive (intro-only). " +
+                    "Article '$resolvedTitle' has no sections in this archive (intro-only). " +
                         "Use the intro from get_article_outline instead."
                 } else {
-                    "Section '$trimmedHeading' not found in '${article.title}'. Pick one of availableHeadings."
+                    "Section '$trimmedHeading' not found in '$resolvedTitle'. Pick one of availableHeadings."
                 }
                 emitEvent(
                     toolName = TOOL_READ_ARTICLE_SECTION,
                     arguments = args,
-                    sources = listOf("$sourceLabel: ${article.title}"),
+                    sources = listOf("$sourceLabel: $resolvedTitle"),
                     resultPreview = msg,
                     isError = true,
                 )
                 val extras = mutableListOf<Pair<String, Any?>>(
-                    "articleTitle" to article.title,
+                    "articleTitle" to resolvedTitle,
                     "source" to sourceLabel,
                     "sectionHeading" to trimmedHeading,
                     "availableHeadings" to availableJson,
-                    "citation" to "[$sourceLabel: ${article.title}]",
+                    "citation" to "[$sourceLabel: $resolvedTitle]",
                 )
                 if (available.isEmpty()) {
-                    val (fullLead, _) = ArticleParser.extractFullLead(article.html, maxChars = 2200)
+                    val (fullLead, _) = ArticleParser.truncateWithMarker(parsed.fullLead, maxChars = 2200)
                     if (fullLead.isNotBlank()) {
                         extras.add("full_lead" to fullLead)
                     }
@@ -278,14 +294,22 @@ class WikiToolEngine(
             }
 
             val payload = JSONObject()
-                .put("title", article.title)
+                .put("title", resolvedTitle)
                 .put("source", sourceLabel)
                 .put("heading", section.heading)
                 .put("content", section.content)
                 .put("truncated", section.truncated)
-                .put("citation", "[$sourceLabel: ${article.title}]")
+                .put("citation", "[$sourceLabel: $resolvedTitle]")
 
-            val citation = "$sourceLabel: ${article.title}"
+            if (section.truncated && section.nextStartChar != null) {
+                payload.put("total_chars", section.totalChars)
+                payload.put("next_start_char", section.nextStartChar)
+            }
+            if (lookup.sourceFallback) {
+                payload.put("source_fallback", true)
+            }
+
+            val citation = "$sourceLabel: $resolvedTitle"
             val preview = "$citation [${section.heading}]: ${section.content}"
 
             emitEvent(

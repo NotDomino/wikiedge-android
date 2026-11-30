@@ -27,18 +27,6 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WikiEdge">
 
-        <!-- Strip transitive Google datatransport telemetry background services/receivers pulled
-             in by ML Kit GenAI Prompt (WikiEdge is 100% network-free). -->
-        <service
-            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
-            tools:node="remove" />
-        <service
-            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
-            tools:node="remove" />
-        <receiver
-            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
-            tools:node="remove" />
-
         <uses-native-library
             android:name="libOpenCL.so"
             android:required="false" />

@@ -3,6 +3,9 @@ package com.dom.wikiedge.zim
 import android.content.Context
 import android.net.Uri
 import java.io.File
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -64,6 +67,20 @@ data class ZimArticleResult(
     val article: ResolvedArticle? = null,
     val sourceLabel: String? = null,
     val archiveId: String? = null,
+    val sourceFallback: Boolean = false,
+    val error: String? = null,
+)
+
+/**
+ * Result of resolving and parsing an article into a cached single-pass [ParsedArticle].
+ */
+data class ZimParsedArticleResult(
+    val title: String? = null,
+    val path: String? = null,
+    val sourceLabel: String? = null,
+    val archiveId: String? = null,
+    val parsed: ParsedArticle? = null,
+    val sourceFallback: Boolean = false,
     val error: String? = null,
 )
 
@@ -96,11 +113,38 @@ class ZimRepository : AutoCloseable {
     private val lock = Any()
     private val sources = LinkedHashMap<String, ManagedSource>()
 
+    private data class CachedParsedEntry(
+        val archiveId: String,
+        val sourceLabel: String,
+        val title: String,
+        val path: String,
+        val parsed: ParsedArticle,
+    )
+
+    private val cacheLock = Any()
+    private val parsedArticleCache = object : LinkedHashMap<String, CachedParsedEntry>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedParsedEntry>?): Boolean =
+            size > MAX_PARSED_CACHE_ENTRIES
+    }
+
+    private val searchExecutor by lazy {
+        Executors.newFixedThreadPool(4) { runnable ->
+            Thread(runnable, "wikiedge-zim-search").apply { isDaemon = true }
+        }
+    }
+
     private val _archives = MutableStateFlow<List<LoadedArchive>>(emptyList())
     val archives: StateFlow<List<LoadedArchive>> = _archives.asStateFlow()
 
     private val _lastError = MutableStateFlow<String?>(null)
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    /** Releases in-memory parsed article caches (e.g. under memory pressure). */
+    fun trimCaches() {
+        synchronized(cacheLock) {
+            parsedArticleCache.clear()
+        }
+    }
 
     /**
      * Adds a [ZimSource] (replacing any existing entry with the same [ZimSource.id]).
@@ -111,16 +155,21 @@ class ZimRepository : AutoCloseable {
         uriOrPath: String? = null,
     ): Result<LoadedArchive> {
         return try {
+            var previousToClose: ZimSource? = null
             val loaded = synchronized(lock) {
                 val previous = sources.put(
                     source.id,
                     ManagedSource(source = source, uriOrPath = uriOrPath, enabled = enabled),
                 )
                 if (previous != null && previous.source !== source) {
-                    safeClose(previous.source)
+                    previousToClose = previous.source
                 }
                 publishArchivesLocked()
                 sources[source.id]!!.toLoadedArchive()
+            }
+            previousToClose?.let {
+                evictCacheForArchive(it.id)
+                safeClose(it)
             }
             _lastError.value = null
             Result.success(loaded)
@@ -222,6 +271,7 @@ class ZimRepository : AutoCloseable {
             entry
         } ?: return false
 
+        evictCacheForArchive(archiveId)
         safeClose(removed.source)
         return true
     }
@@ -323,16 +373,39 @@ class ZimRepository : AutoCloseable {
         if (trimmed.isEmpty()) return emptyList()
         val limit = perArchive.coerceIn(1, MAX_RESULTS_PER_ARCHIVE)
         val enabledSources = snapshotEnabledSources()
+        if (enabledSources.isEmpty()) return emptyList()
         val labels = distinctLabels(enabledSources)
-        return enabledSources.map { source ->
+
+        fun querySingle(source: ZimSource): ArchiveSearchGroup {
             val label = labels.getValue(source.id)
-            try {
+            return try {
                 val seen = HashSet<String>()
                 val hits = source.search(trimmed, limit)
                     .filter { seen.add(it.path.lowercase() + "|" + it.title.lowercase()) }
                     .take(limit)
                 ArchiveSearchGroup(source.id, source.displayName, source.sourceLabel, label, hits)
             } catch (t: Throwable) {
+                val msg = formatError("Search failed in '${source.displayName}'", t)
+                _lastError.value = msg
+                ArchiveSearchGroup(source.id, source.displayName, source.sourceLabel, label, emptyList(), msg)
+            }
+        }
+
+        if (enabledSources.size == 1) {
+            return listOf(querySingle(enabledSources[0]))
+        }
+
+        // Parallelize per-archive searches across enabled ZIMs while preserving deterministic archive order.
+        val futures = enabledSources.map { source ->
+            searchExecutor.submit(Callable { querySingle(source) })
+        }
+        return futures.mapIndexed { idx, future ->
+            val source = enabledSources[idx]
+            val label = labels.getValue(source.id)
+            try {
+                future.get(SEARCH_TIMEOUT_SEC, TimeUnit.SECONDS)
+            } catch (t: Throwable) {
+                future.cancel(true)
                 val msg = formatError("Search failed in '${source.displayName}'", t)
                 _lastError.value = msg
                 ArchiveSearchGroup(source.id, source.displayName, source.sourceLabel, label, emptyList(), msg)
@@ -358,53 +431,62 @@ class ZimRepository : AutoCloseable {
             return ZimArticleResult(error = "No ZIM archives are loaded or enabled.")
         }
         // Optional source filter ("WikiMed", "Wikipedia", a distinct group label or an archive
-        // name). If nothing matches the filter, fall back to all enabled archives.
+        // name). If nothing matches the filter, fall back to all enabled archives and flag it.
         val wanted = source?.trim().orEmpty()
+        var sourceFallback = false
         val enabledSources = if (wanted.isEmpty()) {
             allEnabled
         } else {
             val labels = distinctLabels(allEnabled)
-            allEnabled.filter {
+            val filtered = allEnabled.filter {
                 it.sourceLabel.equals(wanted, ignoreCase = true) ||
                     labels[it.id].equals(wanted, ignoreCase = true) ||
                     it.displayName.equals(wanted, ignoreCase = true) ||
                     it.id.equals(wanted, ignoreCase = true)
-            }.ifEmpty { allEnabled }
+            }
+            if (filtered.isEmpty()) {
+                sourceFallback = true
+                allEnabled
+            } else {
+                filtered
+            }
         }
 
         val errors = ArrayList<String>()
 
         // Pass 1: exact path / exact title / case-insensitive title match across all sources.
-        for (source in enabledSources) {
+        for (src in enabledSources) {
             try {
-                val article = source.resolveArticle(key, allowSearchFallback = false)
+                val article = src.resolveArticle(key, allowSearchFallback = false)
                 if (article != null) {
                     return ZimArticleResult(
                         article = article,
-                        sourceLabel = source.sourceLabel,
-                        archiveId = source.id,
+                        sourceLabel = src.sourceLabel,
+                        archiveId = src.id,
+                        sourceFallback = sourceFallback,
                     )
                 }
             } catch (t: Throwable) {
-                val msg = formatError("Lookup failed in '${source.displayName}'", t)
+                val msg = formatError("Lookup failed in '${src.displayName}'", t)
                 errors.add(msg)
                 _lastError.value = msg
             }
         }
 
         // Pass 2: fallback to best search hit if no exact/case-insensitive match existed.
-        for (source in enabledSources) {
+        for (src in enabledSources) {
             try {
-                val article = source.resolveArticle(key, allowSearchFallback = true)
+                val article = src.resolveArticle(key, allowSearchFallback = true)
                 if (article != null) {
                     return ZimArticleResult(
                         article = article,
-                        sourceLabel = source.sourceLabel,
-                        archiveId = source.id,
+                        sourceLabel = src.sourceLabel,
+                        archiveId = src.id,
+                        sourceFallback = sourceFallback,
                     )
                 }
             } catch (t: Throwable) {
-                val msg = formatError("Fallback lookup failed in '${source.displayName}'", t)
+                val msg = formatError("Fallback lookup failed in '${src.displayName}'", t)
                 errors.add(msg)
                 _lastError.value = msg
             }
@@ -415,13 +497,107 @@ class ZimRepository : AutoCloseable {
         } else {
             "Article '$key' not found in enabled ZIM archives."
         }
-        return ZimArticleResult(error = errorDetail)
+        return ZimArticleResult(sourceFallback = sourceFallback, error = errorDetail)
+    }
+
+    /**
+     * Resolves and parses an article in a single Jsoup pass with a bounded LRU cache so
+     * sequential tool calls (`get_article_outline` -> `read_article_section`) and taps on
+     * citation chips never decompress or re-parse the same ZIM article twice.
+     */
+    fun getParsedArticle(titleOrPath: String, source: String? = null): ZimParsedArticleResult {
+        val key = titleOrPath.trim()
+        if (key.isEmpty()) {
+            return ZimParsedArticleResult(error = "Article title must not be empty.")
+        }
+
+        val allEnabled = snapshotEnabledSources()
+        if (allEnabled.isEmpty()) {
+            return ZimParsedArticleResult(error = "No ZIM archives are loaded or enabled.")
+        }
+
+        val wanted = source?.trim().orEmpty()
+        val matchingArchiveIds = if (wanted.isEmpty()) {
+            allEnabled.map { it.id }.toSet()
+        } else {
+            val labels = distinctLabels(allEnabled)
+            allEnabled.filter {
+                it.sourceLabel.equals(wanted, ignoreCase = true) ||
+                    labels[it.id].equals(wanted, ignoreCase = true) ||
+                    it.displayName.equals(wanted, ignoreCase = true) ||
+                    it.id.equals(wanted, ignoreCase = true)
+            }.map { it.id }.toSet()
+        }
+        val sourceFallbackOnCache = wanted.isNotEmpty() && matchingArchiveIds.isEmpty()
+        val allowedArchiveIds = if (matchingArchiveIds.isEmpty()) {
+            allEnabled.map { it.id }.toSet()
+        } else {
+            matchingArchiveIds
+        }
+
+        // Fast-path cache check by exact title/path among allowed archives.
+        synchronized(cacheLock) {
+            val cached = parsedArticleCache.values.firstOrNull { entry ->
+                entry.archiveId in allowedArchiveIds && (
+                    entry.title.equals(key, ignoreCase = true) ||
+                        entry.path.equals(key, ignoreCase = true)
+                    )
+            }
+            if (cached != null) {
+                // Touch LRU order.
+                parsedArticleCache["${cached.archiveId}|${cached.path}"]
+                return ZimParsedArticleResult(
+                    title = cached.title,
+                    path = cached.path,
+                    sourceLabel = cached.sourceLabel,
+                    archiveId = cached.archiveId,
+                    parsed = cached.parsed,
+                    sourceFallback = sourceFallbackOnCache,
+                )
+            }
+        }
+
+        val lookup = getArticle(key, source)
+        val article = lookup.article
+        val sourceLabel = lookup.sourceLabel
+        val archiveId = lookup.archiveId
+        if (article == null || sourceLabel == null || archiveId == null) {
+            return ZimParsedArticleResult(
+                sourceFallback = lookup.sourceFallback,
+                error = lookup.error ?: "Article '$key' not found.",
+            )
+        }
+
+        val cacheKey = "$archiveId|${article.path}"
+        val parsed = synchronized(cacheLock) {
+            parsedArticleCache[cacheKey]?.parsed
+        } ?: ArticleParser.parseArticle(article.html).also { fresh ->
+            synchronized(cacheLock) {
+                parsedArticleCache[cacheKey] = CachedParsedEntry(
+                    archiveId = archiveId,
+                    sourceLabel = sourceLabel,
+                    title = article.title,
+                    path = article.path,
+                    parsed = fresh,
+                )
+            }
+        }
+
+        return ZimParsedArticleResult(
+            title = article.title,
+            path = article.path,
+            sourceLabel = sourceLabel,
+            archiveId = archiveId,
+            parsed = parsed,
+            sourceFallback = lookup.sourceFallback,
+        )
     }
 
     /**
      * Closes and removes all loaded archives.
      */
     fun clear() {
+        trimCaches()
         val toClose = synchronized(lock) {
             val copy = sources.values.map { it.source }
             sources.clear()
@@ -429,6 +605,17 @@ class ZimRepository : AutoCloseable {
             copy
         }
         toClose.forEach { safeClose(it) }
+    }
+
+    private fun evictCacheForArchive(archiveId: String) {
+        synchronized(cacheLock) {
+            val iter = parsedArticleCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().value.archiveId == archiveId) {
+                    iter.remove()
+                }
+            }
+        }
     }
 
     override fun close() {
@@ -506,5 +693,7 @@ class ZimRepository : AutoCloseable {
         const val MAX_SEARCH_RESULTS: Int = 20
         const val DEFAULT_RESULTS_PER_ARCHIVE: Int = 3
         const val MAX_RESULTS_PER_ARCHIVE: Int = 5
+        private const val MAX_PARSED_CACHE_ENTRIES: Int = 6
+        private const val SEARCH_TIMEOUT_SEC: Long = 10L
     }
 }

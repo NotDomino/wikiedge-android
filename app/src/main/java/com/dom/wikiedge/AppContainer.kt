@@ -84,7 +84,7 @@ class AppContainer(context: Context) {
     val chatViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(ChatViewModel::class.java)) {
+            require(ChatViewModel::class.java.isAssignableFrom(modelClass)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
             return ChatViewModel(
@@ -100,7 +100,7 @@ class AppContainer(context: Context) {
     val historyViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(HistoryViewModel::class.java)) {
+            require(HistoryViewModel::class.java.isAssignableFrom(modelClass)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
             return HistoryViewModel(
@@ -112,7 +112,7 @@ class AppContainer(context: Context) {
     val vaultViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            require(modelClass.isAssignableFrom(VaultViewModel::class.java)) {
+            require(VaultViewModel::class.java.isAssignableFrom(modelClass)) {
                 "Unknown ViewModel class: ${modelClass.name}"
             }
             return VaultViewModel(

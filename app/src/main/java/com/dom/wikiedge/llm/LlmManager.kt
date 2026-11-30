@@ -1,5 +1,6 @@
 package com.dom.wikiedge.llm
 
+import android.app.ActivityManager
 import android.content.Context
 import com.dom.wikiedge.zim.WikiToolSet
 import com.google.ai.edge.litertlm.Backend
@@ -20,6 +21,8 @@ import com.google.ai.edge.litertlm.Modality
 import com.google.ai.edge.litertlm.ModelInfo
 import com.google.ai.edge.litertlm.NpuBrand
 import com.google.ai.edge.litertlm.SamplerConfig
+import com.google.ai.edge.litertlm.ThinkingConfig
+import com.google.ai.edge.litertlm.ToolChoice
 import com.google.ai.edge.litertlm.tool
 import android.content.SharedPreferences
 import android.util.Log
@@ -30,11 +33,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.sync.Mutex
@@ -112,6 +117,9 @@ class LlmManager(
 
     @Volatile
     private var engine: Engine? = null
+
+    @Volatile
+    private var baseConversation: Conversation? = null
 
     @Volatile
     private var conversation: Conversation? = null
@@ -445,6 +453,50 @@ class LlmManager(
     }
 
     /**
+     * Runs a fast, tool-free one-shot prompt (e.g. starter prompt brainstorming) on an isolated
+     * conversation so it NEVER contaminates the active chat KV-cache or triggers wiki tool calls.
+     */
+    suspend fun sendOneShot(prompt: String): Result<String> {
+        if (aiCoreEngine.isActive) {
+            return aiCoreEngine.sendOneShot(prompt)
+        }
+        return withContext(Dispatchers.IO) {
+            val activeEngine = engine
+            if (activeEngine == null || !activeEngine.isInitialized()) {
+                return@withContext Result.failure(IllegalStateException("Model is not loaded."))
+            }
+            var tempConv: Conversation? = null
+            try {
+                tempConv = activeEngine.createConversation(
+                    ConversationConfig(
+                        samplerConfig = SamplerConfig(topK = 40, topP = 0.95, temperature = 0.7),
+                        automaticToolCalling = false,
+                        thinkingConfig = ThinkingConfig(enableThinking = false),
+                    ),
+                )
+                val filter = GemmaControlTokenFilter()
+                val msg = tempConv.sendMessage(
+                    text = prompt,
+                    thinkingConfig = ThinkingConfig(enableThinking = false),
+                    toolChoice = ToolChoice.None,
+                )
+                val raw = extractTextDelta(msg)
+                val clean = (filter.feed(raw) + filter.flush()).trim()
+                Result.success(clean)
+            } catch (ce: CancellationException) {
+                runCatching { tempConv?.cancelProcess() }
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            } finally {
+                runCatching {
+                    if (tempConv != null && tempConv.isAlive) tempConv.close()
+                }
+            }
+        }
+    }
+
+    /**
      * Sends a user message to the active model (Android AICore or LiteRT-LM [Conversation])
      * and streams text deltas, completion, and errors as a cold [Flow] running on [Dispatchers.IO].
      *
@@ -466,6 +518,7 @@ class LlmManager(
         val startTimeNanos = System.nanoTime()
         var firstTokenNanos = 0L
         var totalChars = 0
+        val tokenFilter = GemmaControlTokenFilter()
 
         val activeConversationRef = AtomicReference<Conversation?>(null)
 
@@ -477,7 +530,9 @@ class LlmManager(
         val callback = object : MessageCallback {
             override fun onMessage(message: Message) {
                 if (finished.get()) return
-                val delta = extractTextDelta(message)
+                val rawDelta = extractTextDelta(message)
+                if (rawDelta.isEmpty()) return
+                val delta = tokenFilter.feed(rawDelta)
                 if (delta.isEmpty()) return
 
                 val nowNanos = System.nanoTime()
@@ -499,6 +554,11 @@ class LlmManager(
             override fun onDone() {
                 try {
                     if (!finished.compareAndSet(false, true)) return
+                    val tail = tokenFilter.flush()
+                    if (tail.isNotEmpty()) {
+                        totalChars += tail.length
+                        trySend(ChatChunk.Delta(tail))
+                    }
                     val endTimeNanos = System.nanoTime()
                     val benchmark = activeConversationRef.get()?.let { readBenchmarkInfoSafely(it) }
 
@@ -579,13 +639,15 @@ class LlmManager(
                 }
             }
         }
-    }.flowOn(Dispatchers.IO)
+    }.buffer(Channel.UNLIMITED).flowOn(Dispatchers.IO)
 
     /**
-     * Cancels any in-flight generation on the active [Conversation].
+     * Cancels any in-flight generation on the active engine (AICore or LiteRT-LM).
+     * Never acquires [stateLock] so calling from the Main thread can never block on a native latch.
      */
     fun cancelGeneration() {
-        val current = synchronized(stateLock) { conversation }
+        runCatching { aiCoreEngine.cancelActiveGeneration() }
+        val current = conversation
         runCatching {
             if (current != null && current.isAlive) {
                 current.cancelProcess()
@@ -636,9 +698,11 @@ class LlmManager(
         backend: Backend,
         cacheDir: String,
     ): Engine {
+        val maxTokens = chooseMaxNumTokens(queryTotalRamBytes())
         val config = EngineConfig(
             modelPath = modelPath,
             backend = backend,
+            maxNumTokens = maxTokens,
             cacheDir = cacheDir,
         )
         val candidate = Engine(config)
@@ -654,6 +718,13 @@ class LlmManager(
             throw t
         }
     }
+
+    private fun queryTotalRamBytes(): Long = runCatching {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        info.totalMem
+    }.getOrDefault(0L)
 
     private fun resetStateIfUnloaded() {
         synchronized(stateLock) {
@@ -704,8 +775,26 @@ class LlmManager(
             tools = listOf(tool(wikiToolSet)),
             samplerConfig = defaultSamplerConfig(),
             automaticToolCalling = true,
+            prefillPrefaceOnInit = true,
         )
-        val created = activeEngine.createConversation(config)
+
+        // Reuse a prefilled base conversation via clone() so New Chat / reset skips repeating
+        // SYSTEM_PROMPT + tool-schema prefill on every new thread; fall back safely if unsupported.
+        val existingBase = baseConversation
+        val created = if (existingBase != null && existingBase.isAlive) {
+            runCatching { existingBase.clone() }.getOrElse {
+                activeEngine.createConversation(config)
+            }
+        } else {
+            val freshBase = activeEngine.createConversation(config)
+            val cloned = runCatching { freshBase.clone() }.getOrNull()
+            if (cloned != null) {
+                baseConversation = freshBase
+                cloned
+            } else {
+                freshBase
+            }
+        }
         conversation = created
         _metrics.value = Metrics()
         return created
@@ -722,6 +811,15 @@ class LlmManager(
                 }
             }
             conversation = null
+
+            runCatching {
+                baseConversation?.let { existing ->
+                    if (existing.isAlive) {
+                        existing.close()
+                    }
+                }
+            }
+            baseConversation = null
 
             runCatching {
                 engine?.let { existing ->
@@ -761,6 +859,16 @@ class LlmManager(
         private const val KEY_NPU_DISABLED = "npu_disabled_after_crash"
         private const val KEY_GPU_DISABLED = "gpu_disabled_after_crash"
         private const val IN_FLIGHT_CLOSE_TIMEOUT_MS = 3_000L
+
+        internal fun chooseMaxNumTokens(totalRamBytes: Long): Int {
+            val gib = 1024L * 1024L * 1024L
+            return when {
+                totalRamBytes <= 0L -> 4096
+                totalRamBytes >= (10.5 * gib).toLong() -> 8192
+                totalRamBytes >= (6.8 * gib).toLong() -> 4096
+                else -> 2048
+            }
+        }
 
         internal fun planBackendOrder(
             supportsNpu: Boolean,

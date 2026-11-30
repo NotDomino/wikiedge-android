@@ -45,9 +45,15 @@ object MarkdownParser {
     private val BULLET_REGEX = Regex("""^(\s*)[-*+]\s+(.*)$""")
     private val NUMBERED_REGEX = Regex("""^(\s*)(\d+)[.)]\s+(.*)$""")
     private val BLOCKQUOTE_REGEX = Regex("""^\s*>\s?(.*)$""")
-    private val FENCE_OPEN_REGEX = Regex("""^\s*```([A-Za-z0-9_+-]*)\s*$""")
+    private val FENCE_OPEN_REGEX = Regex("""^\s*```([A-Za-z0-9_.#+-]*)\s*$""")
     private val FENCE_CLOSE_REGEX = Regex("""^\s*```\s*$""")
     private val CITATION_CONTENT_REGEX = Regex("""^([A-Za-z][A-Za-z0-9 _.-]{1,31}):\s+(.+)$""")
+    private val NON_CITATION_PREFIXES = setOf(
+        "http", "https", "mailto", "tel", "file", "content",
+        "note", "warning", "caution", "tip", "important", "example", "todo", "fixme",
+        "step", "step 1", "step 2", "step 3", "step 4", "step 5",
+        "dosage", "dose", "update", "edit", "disclaimer", "summary", "sources", "source",
+    )
 
     fun parse(markdown: String): List<MarkdownBlock> {
         if (markdown.isEmpty()) return emptyList()
@@ -175,6 +181,178 @@ object MarkdownParser {
         return blocks
     }
 
+    /**
+     * Suppresses repetitive inline `[Source: Title]` chips while preserving every distinct source:
+     * - Within a single paragraph/block, each `(source, title)` appears at most once.
+     * - Across consecutive bullet/numbered list items, each `(source, title)` appears at most once.
+     * - Across consecutive paragraphs citing the exact same single source without switching,
+     *   consecutive duplicates are suppressed (resetting on any heading or new source).
+     *
+     * Keeps the first occurrence in each span/group so live token streaming never flickers.
+     */
+    fun deduplicateBlockCitations(blocks: List<MarkdownBlock>): List<MarkdownBlock> {
+        if (blocks.isEmpty()) return blocks
+        var lastSingleCitationKey: String? = null
+        val seenInListRun = HashSet<String>()
+        var inListRun = false
+
+        return blocks.map { block ->
+            when (block) {
+                is MarkdownBlock.Heading -> {
+                    inListRun = false
+                    seenInListRun.clear()
+                    lastSingleCitationKey = null
+                    block
+                }
+                is MarkdownBlock.BulletItem -> {
+                    if (!inListRun) {
+                        inListRun = true
+                        seenInListRun.clear()
+                        lastSingleCitationKey?.let { seenInListRun.add(it) }
+                    }
+                    val (cleaned, lastKey) = deduplicateSpans(
+                        spans = block.spans,
+                        seenInScope = seenInListRun,
+                        lastKey = lastSingleCitationKey,
+                    )
+                    if (lastKey != null) lastSingleCitationKey = lastKey
+                    block.copy(spans = cleaned)
+                }
+                is MarkdownBlock.NumberedItem -> {
+                    if (!inListRun) {
+                        inListRun = true
+                        seenInListRun.clear()
+                        lastSingleCitationKey?.let { seenInListRun.add(it) }
+                    }
+                    val (cleaned, lastKey) = deduplicateSpans(
+                        spans = block.spans,
+                        seenInScope = seenInListRun,
+                        lastKey = lastSingleCitationKey,
+                    )
+                    if (lastKey != null) lastSingleCitationKey = lastKey
+                    block.copy(spans = cleaned)
+                }
+                is MarkdownBlock.Paragraph -> {
+                    inListRun = false
+                    seenInListRun.clear()
+                    val seenInPara = HashSet<String>()
+                    val (cleaned, lastKey) = deduplicateSpans(
+                        spans = block.spans,
+                        seenInScope = seenInPara,
+                        lastKey = lastSingleCitationKey,
+                    )
+                    if (lastKey != null) lastSingleCitationKey = lastKey
+                    block.copy(spans = cleaned)
+                }
+                is MarkdownBlock.BlockQuote -> {
+                    inListRun = false
+                    seenInListRun.clear()
+                    val seenInQuote = HashSet<String>()
+                    val (cleaned, lastKey) = deduplicateSpans(
+                        spans = block.spans,
+                        seenInScope = seenInQuote,
+                        lastKey = lastSingleCitationKey,
+                    )
+                    if (lastKey != null) lastSingleCitationKey = lastKey
+                    block.copy(spans = cleaned)
+                }
+                is MarkdownBlock.CodeBlock,
+                MarkdownBlock.HorizontalRule -> {
+                    inListRun = false
+                    seenInListRun.clear()
+                    block
+                }
+            }
+        }
+    }
+
+    private fun deduplicateSpans(
+        spans: List<InlineSpan>,
+        seenInScope: MutableSet<String>,
+        lastKey: String?,
+    ): Pair<List<InlineSpan>, String?> {
+        var currentLast = lastKey
+        val filtered = ArrayList<InlineSpan>(spans.size)
+        var droppedPrev = false
+
+        for (span in spans) {
+            when (span) {
+                is InlineSpan.Citation -> {
+                    val key = normalizeCitationKey(span.source, span.title)
+                    if (key == currentLast || key in seenInScope) {
+                        droppedPrev = true
+                    } else {
+                        seenInScope.add(key)
+                        currentLast = key
+                        droppedPrev = false
+                        filtered.add(span)
+                    }
+                }
+                is InlineSpan.Bold -> {
+                    val (children, nextLast) = deduplicateSpans(span.children, seenInScope, currentLast)
+                    currentLast = nextLast
+                    if (children.isNotEmpty()) {
+                        filtered.add(span.copy(children = children))
+                        droppedPrev = false
+                    }
+                }
+                is InlineSpan.Italic -> {
+                    val (children, nextLast) = deduplicateSpans(span.children, seenInScope, currentLast)
+                    currentLast = nextLast
+                    if (children.isNotEmpty()) {
+                        filtered.add(span.copy(children = children))
+                        droppedPrev = false
+                    }
+                }
+                is InlineSpan.BoldItalic -> {
+                    val (children, nextLast) = deduplicateSpans(span.children, seenInScope, currentLast)
+                    currentLast = nextLast
+                    if (children.isNotEmpty()) {
+                        filtered.add(span.copy(children = children))
+                        droppedPrev = false
+                    }
+                }
+                is InlineSpan.Plain -> {
+                    var text = span.text
+                    if (droppedPrev) {
+                        // Clean up orphan space before punctuation when a citation chip was removed.
+                        val prev = filtered.lastOrNull() as? InlineSpan.Plain
+                        val trimmedLead = text.trimStart(' ')
+                        val startsWithPunct = trimmedLead.isNotEmpty() && trimmedLead[0] in ".,;:!?)"
+                        if (prev != null && startsWithPunct) {
+                            filtered[filtered.lastIndex] = InlineSpan.Plain(prev.text.trimEnd(' '))
+                            text = trimmedLead
+                        } else if (prev != null && prev.text.endsWith(' ') && text.startsWith(' ')) {
+                            text = trimmedLead
+                        }
+                        droppedPrev = false
+                    }
+                    if (text.isNotEmpty()) {
+                        filtered.add(InlineSpan.Plain(text))
+                    }
+                }
+                is InlineSpan.InlineCode -> {
+                    droppedPrev = false
+                    filtered.add(span)
+                }
+            }
+        }
+
+        // If a dropped citation was at the very end of the block, trim any stray trailing space.
+        if (droppedPrev) {
+            val prev = filtered.lastOrNull() as? InlineSpan.Plain
+            if (prev != null) {
+                val trimmed = prev.text.trimEnd(' ')
+                if (trimmed.isEmpty()) {
+                    filtered.removeAt(filtered.lastIndex)
+                } else {
+                    filtered[filtered.lastIndex] = InlineSpan.Plain(trimmed)
+                }
+            }
+        }
+        return filtered to currentLast
+    }
+
     fun parseInline(text: String): List<InlineSpan> {
         if (text.isEmpty()) return emptyList()
 
@@ -205,15 +383,18 @@ object MarkdownParser {
             }
 
             // 2. Citations: [WikiMed: Hypothermia] or [Wikipedia: Water purification]
+            //    Skip markdown links `[label](url)` and generic callout brackets like `[Warning: ...]`.
             if (ch == '[') {
                 val close = findCitationClose(text, i)
-                if (close > i + 1) {
+                val isMarkdownLink = close > i + 1 && close + 1 < len && text[close + 1] == '('
+                if (close > i + 1 && !isMarkdownLink) {
                     val inside = text.substring(i + 1, close).trim()
                     val match = CITATION_CONTENT_REGEX.matchEntire(inside)
                     if (match != null) {
                         val source = match.groupValues[1].trim()
                         val title = match.groupValues[2].trim()
-                        if (title.isNotEmpty() && !source.equals("http", ignoreCase = true) && !source.equals("https", ignoreCase = true)) {
+                        val lowerSource = source.lowercase()
+                        if (title.isNotEmpty() && lowerSource !in NON_CITATION_PREFIXES) {
                             flushPlain()
                             result.add(
                                 InlineSpan.Citation(

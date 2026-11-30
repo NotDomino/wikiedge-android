@@ -517,11 +517,15 @@ class GemmaControlTokenFilter {
             when (mode) {
                 Mode.IN_THOUGHT -> {
                     val endIdx = pending.indexOf(THOUGHT_END)
-                    if (endIdx >= 0) {
+                    val callIdx = pending.indexOf(CALL_START)
+                    if (endIdx >= 0 && (callIdx < 0 || endIdx <= callIdx)) {
                         pending.delete(0, endIdx + THOUGHT_END.length)
                         mode = Mode.NORMAL
+                    } else if (callIdx >= 0) {
+                        pending.delete(0, callIdx + CALL_START.length)
+                        mode = Mode.IN_CALL
                     } else {
-                        keepTrailingPrefix(THOUGHT_END.length - 1)
+                        keepTrailingPrefix(maxOf(THOUGHT_END.length, CALL_START.length) - 1)
                         break
                     }
                 }
@@ -546,8 +550,15 @@ class GemmaControlTokenFilter {
                         appendVisible(out, pending.substring(0, ltIdx))
                         pending.delete(0, ltIdx)
                     }
-                    // pending now starts with '<'. Check if it's a control tag or partial prefix.
+                    // pending now starts with '<'. Check if another '<' appears before '>'
+                    // (e.g. "below < 35 °C <ctrl94>thought...") so literal '<' never swallows a control tag.
                     val gtIdx = pending.indexOf('>')
+                    val nextLtIdx = pending.indexOf('<', 1)
+                    if (nextLtIdx > 0 && (gtIdx < 0 || nextLtIdx < gtIdx)) {
+                        appendVisible(out, pending.substring(0, nextLtIdx))
+                        pending.delete(0, nextLtIdx)
+                        continue
+                    }
                     if (gtIdx < 0) {
                         if (!finalFlush && isPotentialControlPrefix(pending)) {
                             break // wait for more chars

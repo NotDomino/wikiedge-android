@@ -17,12 +17,106 @@ data class ArticleHeading(
 )
 
 /**
- * Parsed outline of a wiki article: cleaned intro paragraph and H2/H3 headings.
+ * A structured key-value fact extracted from an article's infobox (e.g. "Symptoms", "Boiling point").
+ */
+data class ArticleFact(
+    val label: String,
+    val value: String,
+)
+
+/**
+ * A fully extracted section within a [ParsedArticle].
+ */
+data class ParsedArticleSection(
+    val level: Int,
+    val heading: String,
+    val content: String,
+)
+
+/**
+ * Single-pass parsed representation of a cleaned ZIM article, reusable across outline,
+ * section reading, pagination, and the in-app offline article reader without re-running Jsoup.
+ */
+data class ParsedArticle(
+    val intro: String,
+    val fullLead: String,
+    val infoboxFacts: List<ArticleFact>,
+    val headings: List<String>,
+    val structuredHeadings: List<ArticleHeading>,
+    val sections: List<ParsedArticleSection>,
+) {
+    /** Compact one-line summary of [infoboxFacts] for LLM tool payloads (capped at [maxChars]). */
+    fun formatKeyFactsSummary(maxChars: Int = ArticleParser.MAX_KEY_FACTS_CHARS): String {
+        if (infoboxFacts.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (fact in infoboxFacts) {
+            val entry = "${fact.label}: ${fact.value}"
+            if (sb.isNotEmpty() && sb.length + 3 + entry.length > maxChars) break
+            if (sb.isNotEmpty()) sb.append(" · ")
+            sb.append(entry)
+        }
+        return ArticleParser.truncateWithMarker(sb.toString(), maxChars).first
+    }
+
+    /** Extracts a section (or lead/intro alias) with optional [startChar] pagination. */
+    fun extractSection(
+        sectionHeading: String,
+        maxChars: Int = ArticleParser.MAX_SECTION_CHARS,
+        startChar: Int = 0,
+    ): ArticleSection? {
+        val requested = sectionHeading.trim()
+        if (requested.isEmpty()) return null
+
+        val matchIndex = ArticleParser.findMatchingHeadingIndex(headings, requested)
+        val (resolvedHeading, rawText) = if (matchIndex != null) {
+            val sec = sections[matchIndex]
+            sec.heading to sec.content
+        } else if (requested.lowercase() in ArticleParser.INTRO_ALIASES && fullLead.isNotBlank()) {
+            "Introduction" to fullLead
+        } else {
+            return null
+        }
+
+        val safeStart = startChar.coerceIn(0, rawText.length)
+        val adjustedStart = if (safeStart > 0 && safeStart < rawText.length) {
+            // Snap forward/backward slightly so paginated continuation starts cleanly on a word boundary.
+            if (!rawText[safeStart - 1].isWhitespace() && !rawText[safeStart].isWhitespace()) {
+                val nextBreak = rawText.indexOfAny(charArrayOf(' ', '\n', '\t'), safeStart)
+                if (nextBreak in safeStart..(safeStart + 24)) nextBreak + 1 else safeStart
+            } else {
+                safeStart
+            }
+        } else {
+            safeStart
+        }
+        val slice = rawText.substring(adjustedStart).trimStart()
+        val consumedLeading = (rawText.length - adjustedStart) - slice.length
+        val effectiveStart = adjustedStart + consumedLeading
+        val (content, truncated) = ArticleParser.truncateWithMarker(slice, maxChars)
+        val nextStart = if (truncated) {
+            val shownChars = (content.length - ArticleParser.TRUNCATION_MARKER.length).coerceAtLeast(1)
+            (effectiveStart + shownChars).takeIf { it < rawText.length }
+        } else {
+            null
+        }
+        return ArticleSection(
+            heading = resolvedHeading,
+            content = content,
+            truncated = truncated,
+            totalChars = rawText.length,
+            nextStartChar = nextStart,
+        )
+    }
+}
+
+/**
+ * Parsed outline of a wiki article: cleaned intro paragraph, key infobox facts, and H2/H3 headings.
  */
 data class ArticleOutline(
     val intro: String,
     val headings: List<String>,
     val structuredHeadings: List<ArticleHeading> = emptyList(),
+    val infoboxFacts: List<ArticleFact> = emptyList(),
 )
 
 /**
@@ -32,6 +126,8 @@ data class ArticleSection(
     val heading: String,
     val content: String,
     val truncated: Boolean,
+    val totalChars: Int = content.length,
+    val nextStartChar: Int? = null,
 )
 
 /**
@@ -44,6 +140,7 @@ object ArticleParser {
 
     const val MAX_INTRO_CHARS: Int = 600
     const val MAX_SECTION_CHARS: Int = 2500
+    const val MAX_KEY_FACTS_CHARS: Int = 450
     const val TRUNCATION_MARKER: String = "…[truncated]"
 
     private val WHITESPACE_REGEX = Regex("\\s+")
@@ -52,10 +149,13 @@ object ArticleParser {
     private val NON_ALNUM_REGEX = Regex("[^a-z0-9\\s]+")
     private val DETAILS_LEVEL_CLASS_REGEX = Regex("details-level-(\\d+)")
     private val HIDDEN_STYLE_REGEX = Regex(
-        "(?i)(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0(?:px|em|rem|pt|%)?(?:\\s|;|$)|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s|;|$))",
+        "(?i)(?:^|[;\\s])(?:display\\s*:\\s*none|visibility\\s*:\\s*hidden|font-size\\s*:\\s*0(?:px|em|rem|pt|%)?(?:\\s|;|$)|opacity\\s*:\\s*0(?:\\.0+)?(?:\\s|;|$))",
     )
     private val STOP_WORDS = setOf("and", "of", "the", "in", "on", "to", "for", "a", "an", "or", "with")
-    private val INTRO_ALIASES = setOf("intro", "introduction", "lead", "overview")
+    internal val INTRO_ALIASES = setOf("intro", "introduction", "lead", "overview")
+    private val INFOBOX_SKIP_LABELS = setOf(
+        "pronunciation", "other names", "image", "caption", "logo", "map", "website", "identifiers",
+    )
 
     private val NOISE_TABLE_CLASSES = listOf(
         "infobox",
@@ -100,14 +200,51 @@ object ArticleParser {
     )
 
     /**
-     * Extracts the cleaned intro paragraph (capped at ~[maxIntroChars] chars)
-     * and the ordered list of H2/H3 section headings.
+     * Parses a ZIM HTML article in a single Jsoup pass into a reusable [ParsedArticle] containing
+     * cleaned intro, full lead, structured infobox key-value facts, headings, and every section.
+     */
+    fun parseArticle(
+        html: String,
+        maxIntroChars: Int = MAX_INTRO_CHARS,
+    ): ParsedArticle {
+        val doc = Jsoup.parse(html)
+        preserveMathFormulas(doc)
+        val infoboxFacts = extractInfoboxFacts(doc)
+        cleanDocument(doc)
+        val body = doc.body()
+        val headings = collectHeadings(body)
+        val intro = extractIntroFromCleanBody(body, headings, maxIntroChars)
+        val fullLead = extractAllLeadParagraphsFromCleanBody(body, headings)
+        val structured = headings.map { ArticleHeading(level = it.level, text = it.text) }
+        val sections = headings.map { h ->
+            ParsedArticleSection(
+                level = h.level,
+                heading = h.text,
+                content = extractSectionText(body, headings, h),
+            )
+        }
+        return ParsedArticle(
+            intro = intro,
+            fullLead = fullLead,
+            infoboxFacts = infoboxFacts,
+            headings = structured.map { it.text },
+            structuredHeadings = structured,
+            sections = sections,
+        )
+    }
+
+    /**
+     * Extracts the cleaned intro paragraph (capped at ~[maxIntroChars] chars),
+     * key infobox facts, and the ordered list of H2/H3 section headings.
      */
     fun extractOutline(
         html: String,
         maxIntroChars: Int = MAX_INTRO_CHARS,
     ): ArticleOutline {
-        val doc = parseAndClean(html)
+        val doc = Jsoup.parse(html)
+        preserveMathFormulas(doc)
+        val infoboxFacts = extractInfoboxFacts(doc)
+        cleanDocument(doc)
         val body = doc.body()
         val headings = collectHeadings(body)
         val intro = extractIntroFromCleanBody(body, headings, maxIntroChars)
@@ -116,13 +253,14 @@ object ArticleParser {
             intro = intro,
             headings = structured.map { it.text },
             structuredHeadings = structured,
+            infoboxFacts = infoboxFacts,
         )
     }
 
     /**
      * Extracts cleaned plain text for the section matching [sectionHeading]
-     * (case-insensitive, fuzzy contains match), hard-capped at [maxChars] characters
-     * with [TRUNCATION_MARKER] kept within the cap.
+     * (case-insensitive, word-boundary fuzzy match), hard-capped at [maxChars] characters
+     * starting at [startChar], with [TRUNCATION_MARKER] kept within the cap.
      *
      * Returns `null` if no matching section heading exists.
      */
@@ -130,6 +268,7 @@ object ArticleParser {
         html: String,
         sectionHeading: String,
         maxChars: Int = MAX_SECTION_CHARS,
+        startChar: Int = 0,
     ): ArticleSection? {
         val requested = sectionHeading.trim()
         if (requested.isEmpty()) return null
@@ -137,29 +276,43 @@ object ArticleParser {
         val doc = parseAndClean(html)
         val body = doc.body()
         val headings = collectHeadings(body)
-        val target = findMatchingHeading(headings, requested)
+        val matchIdx = findMatchingHeadingIndex(headings.map { it.text }, requested)
+        val target = matchIdx?.let { headings[it] }
 
-        if (target == null) {
-            if (requested.lowercase() in INTRO_ALIASES) {
-                val leadRaw = extractAllLeadParagraphsFromCleanBody(body, headings)
-                if (leadRaw.isNotBlank()) {
-                    val (content, truncated) = truncateWithMarker(leadRaw, maxChars)
-                    return ArticleSection(
-                        heading = "Introduction",
-                        content = content,
-                        truncated = truncated,
-                    )
-                }
-            }
+        val (resolvedHeading, rawText) = if (target != null) {
+            target.text to extractSectionText(body, headings, target)
+        } else if (requested.lowercase() in INTRO_ALIASES) {
+            val leadRaw = extractAllLeadParagraphsFromCleanBody(body, headings)
+            if (leadRaw.isBlank()) return null
+            "Introduction" to leadRaw
+        } else {
             return null
         }
 
-        val rawText = extractSectionText(body, headings, target)
-        val (content, truncated) = truncateWithMarker(rawText, maxChars)
+        val safeStart = startChar.coerceIn(0, rawText.length)
+        val adjustedStart = if (safeStart > 0 && safeStart < rawText.length &&
+            !rawText[safeStart - 1].isWhitespace() && !rawText[safeStart].isWhitespace()
+        ) {
+            val nextBreak = rawText.indexOfAny(charArrayOf(' ', '\n', '\t'), safeStart)
+            if (nextBreak in safeStart..(safeStart + 24)) nextBreak + 1 else safeStart
+        } else {
+            safeStart
+        }
+        val slice = rawText.substring(adjustedStart).trimStart()
+        val effectiveStart = adjustedStart + ((rawText.length - adjustedStart) - slice.length)
+        val (content, truncated) = truncateWithMarker(slice, maxChars)
+        val nextStart = if (truncated) {
+            val shownChars = (content.length - TRUNCATION_MARKER.length).coerceAtLeast(1)
+            (effectiveStart + shownChars).takeIf { it < rawText.length }
+        } else {
+            null
+        }
         return ArticleSection(
-            heading = target.text,
+            heading = resolvedHeading,
             content = content,
             truncated = truncated,
+            totalChars = rawText.length,
+            nextStartChar = nextStart,
         )
     }
 
@@ -222,8 +375,81 @@ object ArticleParser {
 
     private fun parseAndClean(html: String): Document {
         val doc = Jsoup.parse(html)
+        preserveMathFormulas(doc)
         cleanDocument(doc)
         return doc
+    }
+
+    /**
+     * Replaces MediaWiki math/chemistry `<span class="mwe-math-element">` and fallback math `<img>`
+     * tags with plain-text formulas before `cleanDocument` removes `<img>` and hidden MathML nodes.
+     */
+    private fun preserveMathFormulas(doc: Document) {
+        for (mathEl in doc.select(".mwe-math-element")) {
+            val tex = mathEl.selectFirst("annotation[encoding*=tex]")?.text()?.trim()
+                ?.ifBlank { null }
+                ?: mathEl.selectFirst("img[alt]")?.attr("alt")?.trim()?.ifBlank { null }
+            if (tex != null) {
+                val cleaned = cleanMathFormula(tex)
+                if (cleaned.isNotEmpty()) {
+                    mathEl.replaceWith(TextNode(" $cleaned "))
+                }
+            }
+        }
+        for (img in doc.select("img.mwe-math-fallback-image-inline, img.mwe-math-fallback-image-display")) {
+            val alt = img.attr("alt").trim()
+            if (alt.isNotEmpty()) {
+                val cleaned = cleanMathFormula(alt)
+                if (cleaned.isNotEmpty()) {
+                    img.replaceWith(TextNode(" $cleaned "))
+                }
+            }
+        }
+    }
+
+    private fun cleanMathFormula(raw: String): String {
+        val stripped = raw
+            .replace("{\\displaystyle", "")
+            .replace("\\displaystyle", "")
+            .replace("\\,", " ")
+            .replace("\\;", " ")
+            .replace("\\!", "")
+            .trim()
+            .let { if (it.startsWith("{") && it.endsWith("}")) it.drop(1).dropLast(1).trim() else it }
+        return normalizeInlineText(stripped)
+    }
+
+    /**
+     * Extracts compact structured key-value rows from the article's primary `.infobox` table
+     * before [cleanDocument] strips `.infobox` from the prose body.
+     */
+    private fun extractInfoboxFacts(doc: Document, maxFacts: Int = 12): List<ArticleFact> {
+        val table = doc.selectFirst("table.infobox, table[class*=infobox]") ?: return emptyList()
+        val clone = table.clone()
+        // Scrub hidden/reference/script clutter inside the infobox clone first.
+        clone.select("script, style, sup.reference, sup.mw-ref, .reference, [hidden], [aria-hidden=true]").remove()
+        for (styled in clone.select("[style]")) {
+            if (HIDDEN_STYLE_REGEX.containsMatchIn(styled.attr("style"))) {
+                styled.remove()
+            }
+        }
+        val facts = ArrayList<ArticleFact>(maxFacts)
+        val seenLabels = HashSet<String>()
+        for (row in clone.select("tr")) {
+            if (facts.size >= maxFacts) break
+            val th = row.selectFirst("> th") ?: continue
+            val td = row.selectFirst("> td") ?: continue
+            val label = normalizeInlineText(th.text()).trimEnd(':').trim()
+            val value = normalizeInlineText(td.text()).trim()
+            if (label.isEmpty() || value.isEmpty()) continue
+            if (label.length > 48 || value.length > 160) continue
+            val lowerLabel = label.lowercase()
+            if (lowerLabel in INFOBOX_SKIP_LABELS) continue
+            if (seenLabels.add(lowerLabel)) {
+                facts.add(ArticleFact(label = label, value = value))
+            }
+        }
+        return facts
     }
 
     private fun cleanDocument(doc: Document) {
@@ -434,6 +660,13 @@ object ArticleParser {
                     }
                     return NodeFilter.FilterResult.SKIP_CHILDREN
                 }
+                if (tag == "li") {
+                    val text = normalizeInlineText(node.text())
+                    if (text.isNotEmpty()) {
+                        paragraphs.add("- $text")
+                    }
+                    return NodeFilter.FilterResult.SKIP_CHILDREN
+                }
                 return NodeFilter.FilterResult.CONTINUE
             }
 
@@ -448,60 +681,83 @@ object ArticleParser {
         return extractRawIntroFromCleanBody(body, headings)
     }
 
-    private fun findMatchingHeading(
-        headings: List<HeadingNode>,
+    internal fun findMatchingHeadingIndex(
+        headings: List<String>,
         requestedHeading: String,
-    ): HeadingNode? {
+    ): Int? {
         if (headings.isEmpty()) return null
         val normQuery = normalizeForMatch(requestedHeading)
         if (normQuery.isEmpty()) return null
 
         // 1. Exact case-insensitive match.
-        headings.firstOrNull { normalizeForMatch(it.text) == normQuery }?.let { return it }
+        headings.indexOfFirst { normalizeForMatch(it) == normQuery }.takeIf { it >= 0 }?.let { return it }
 
         // 2. Alphanumeric-normalized exact match (ignores punctuation differences).
         val alnumQuery = normalizeAlnum(requestedHeading)
         if (alnumQuery.isNotEmpty()) {
-            headings.firstOrNull { normalizeAlnum(it.text) == alnumQuery }?.let { return it }
+            headings.indexOfFirst { normalizeAlnum(it) == alnumQuery }.takeIf { it >= 0 }?.let { return it }
         }
 
-        // 3. Starts-with match (either direction).
-        headings.filter {
-            val normH = normalizeForMatch(it.text)
-            normH.startsWith(normQuery) || normQuery.startsWith(normH)
-        }.minByOrNull { kotlin.math.abs(it.text.length - requestedHeading.length) }
+        // 3. Word-boundary starts-with match (either direction).
+        headings.indices.filter { idx ->
+            val normH = normalizeForMatch(headings[idx])
+            startsWithWordBoundary(normH, normQuery) || startsWithWordBoundary(normQuery, normH)
+        }.minByOrNull { kotlin.math.abs(headings[it].length - requestedHeading.length) }
             ?.let { return it }
 
-        // 4. Fuzzy contains match (either direction).
-        headings.filter {
-            val normH = normalizeForMatch(it.text)
-            normH.contains(normQuery) || normQuery.contains(normH)
-        }.minByOrNull { kotlin.math.abs(it.text.length - requestedHeading.length) }
+        // 4. Word-boundary contains match (prevents "Causes" matching "Use" or "Heart" matching "Art").
+        headings.indices.filter { idx ->
+            val normH = normalizeForMatch(headings[idx])
+            containsWordBoundary(normH, normQuery) || containsWordBoundary(normQuery, normH)
+        }.minByOrNull { kotlin.math.abs(headings[it].length - requestedHeading.length) }
             ?.let { return it }
 
         // 5. Significant token overlap match (e.g., "signs symptoms" -> "Signs and symptoms").
         val queryTokens = significantTokens(alnumQuery)
         if (queryTokens.isNotEmpty()) {
-            var bestNode: HeadingNode? = null
+            var bestIdx: Int? = null
             var bestScore = 0.0
-            for (heading in headings) {
-                val headingTokens = significantTokens(normalizeAlnum(heading.text))
+            for (idx in headings.indices) {
+                val headingTokens = significantTokens(normalizeAlnum(headings[idx]))
                 if (headingTokens.isEmpty()) continue
                 val overlap = queryTokens.count { qt ->
-                    headingTokens.any { ht -> ht == qt || ht.contains(qt) || qt.contains(ht) }
+                    headingTokens.any { ht ->
+                        ht == qt ||
+                            (minOf(ht.length, qt.length) >= 4 && (ht.startsWith(qt) || qt.startsWith(ht)))
+                    }
                 }
                 val recall = overlap.toDouble() / queryTokens.size.toDouble()
                 val precision = overlap.toDouble() / headingTokens.size.toDouble()
                 val score = (recall * 0.7) + (precision * 0.3)
                 if (recall >= 0.6 && score > bestScore) {
                     bestScore = score
-                    bestNode = heading
+                    bestIdx = idx
                 }
             }
-            if (bestNode != null) return bestNode
+            if (bestIdx != null) return bestIdx
         }
 
         return null
+    }
+
+    private fun startsWithWordBoundary(haystack: String, prefix: String): Boolean {
+        if (prefix.isEmpty() || !haystack.startsWith(prefix)) return false
+        if (haystack.length == prefix.length) return true
+        val next = haystack[prefix.length]
+        return !next.isLetterOrDigit() || prefix.length >= 4
+    }
+
+    private fun containsWordBoundary(haystack: String, needle: String): Boolean {
+        if (needle.length < 3 || haystack.length < needle.length) return false
+        var start = haystack.indexOf(needle)
+        while (start >= 0) {
+            val leftOk = start == 0 || !haystack[start - 1].isLetterOrDigit()
+            val end = start + needle.length
+            val rightOk = end == haystack.length || !haystack[end].isLetterOrDigit()
+            if (leftOk && rightOk) return true
+            start = haystack.indexOf(needle, start + 1)
+        }
+        return false
     }
 
     private fun extractSectionText(
@@ -555,8 +811,17 @@ object ArticleParser {
                     }
 
                     when (tag) {
-                        "p", "blockquote", "pre", "dt", "dd" -> {
+                        "p", "blockquote", "dt", "dd" -> {
                             val text = normalizeInlineText(node.text())
+                            if (text.isNotEmpty()) blocks.add(false to text)
+                            return NodeFilter.FilterResult.SKIP_CHILDREN
+                        }
+
+                        "pre" -> {
+                            val text = node.wholeText()
+                                .replace('\u00A0', ' ')
+                                .replace("\r\n", "\n")
+                                .trim()
                             if (text.isNotEmpty()) blocks.add(false to text)
                             return NodeFilter.FilterResult.SKIP_CHILDREN
                         }

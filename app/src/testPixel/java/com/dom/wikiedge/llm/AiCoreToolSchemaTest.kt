@@ -120,6 +120,25 @@ class AiCoreToolSchemaTest {
         assertFalse(sectionObj.has("error"))
         assertEquals("[Wikipedia: Fungus]", sectionObj.getString("citation"))
         assertTrue(sectionObj.getString("content").length <= 2500)
+        assertTrue(sectionObj.getBoolean("truncated"))
+        assertTrue(sectionObj.getInt("next_start_char") > 0)
+
+        val sectionPage2Json = AiCoreEngine.executeToolCall(
+            engine,
+            FunctionCall(
+                name = "read_article_section",
+                arguments = mapOf(
+                    "article_title" to FunctionArgValue.StringValue("Fungus"),
+                    "section_heading" to FunctionArgValue.StringValue("Human use"),
+                    "source" to FunctionArgValue.StringValue("Wikipedia"),
+                    "start_char" to FunctionArgValue.IntValue(sectionObj.getInt("next_start_char")),
+                ),
+                id = "call_3b",
+            ),
+        )
+        val sectionPage2Obj = JSONObject(sectionPage2Json)
+        assertFalse(sectionPage2Obj.has("error"))
+        assertTrue(sectionPage2Obj.getString("content").isNotBlank())
 
         val unknownJson = AiCoreEngine.executeToolCall(
             engine,
@@ -129,7 +148,7 @@ class AiCoreToolSchemaTest {
         assertTrue(unknownObj.has("error"))
         assertTrue(unknownObj.getString("error").contains("bogus"))
 
-        assertEquals(3, events.size)
+        assertEquals(4, events.size)
         assertTrue(events.all { !it.isError })
     }
 }

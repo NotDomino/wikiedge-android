@@ -199,4 +199,19 @@ class AiCoreDiagnosticsTest {
             streamed.toString(),
         )
     }
+
+    @Test
+    fun controlTokenFilter_doesNotLeakThoughtAfterBareLessThanSign() {
+        val raw = "Hypothermia is defined as core temperature < 35 °C <ctrl94>thought secret internal reasoning<ctrl95>in humans."
+        val filter = GemmaControlTokenFilter()
+        val out = StringBuilder()
+        for (ch in raw) {
+            out.append(filter.feed(ch.toString()))
+        }
+        out.append(filter.flush())
+        assertEquals(
+            "Hypothermia is defined as core temperature < 35 °C in humans.",
+            out.toString(),
+        )
+    }
 }

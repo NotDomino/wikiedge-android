@@ -33,18 +33,24 @@ class KiwixZimSource private constructor(
     override val sourceLabel: String,
 ) : ZimSource {
 
-    // Metadata is read lazily after open (always first touched on Dispatchers.IO by ZimRepository.addSource).
-    override val articleCount: Int by lazy { if (closed) 0 else runCatching { archive.articleCount }.getOrDefault(0) }
-    override val fileSizeBytes: Long by lazy { if (closed) 0L else runCatching { archive.filesize }.getOrDefault(0L) }
-    override val hasFulltextIndex: Boolean by lazy {
-        !closed && runCatching { archive.hasFulltextIndex() }.getOrDefault(false)
-    }
-    private val hasTitleIndex: Boolean by lazy { !closed && runCatching { archive.hasTitleIndex() }.getOrDefault(false) }
-
     private val lock = Any()
 
     @Volatile
     private var closed: Boolean = false
+
+    // Metadata is read lazily and guarded by [lock] so it can never race with close() -> archive.dispose().
+    override val articleCount: Int by lazy {
+        synchronized(lock) { if (closed) 0 else runCatching { archive.articleCount }.getOrDefault(0) }
+    }
+    override val fileSizeBytes: Long by lazy {
+        synchronized(lock) { if (closed) 0L else runCatching { archive.filesize }.getOrDefault(0L) }
+    }
+    override val hasFulltextIndex: Boolean by lazy {
+        synchronized(lock) { !closed && runCatching { archive.hasFulltextIndex() }.getOrDefault(false) }
+    }
+    private val hasTitleIndex: Boolean by lazy {
+        synchronized(lock) { !closed && runCatching { archive.hasTitleIndex() }.getOrDefault(false) }
+    }
 
     private var cachedSearcher: Searcher? = null
     private var cachedSuggestionSearcher: SuggestionSearcher? = null
@@ -56,22 +62,64 @@ class KiwixZimSource private constructor(
         return synchronized(lock) {
             if (closed) return@synchronized emptyList()
 
-            if (hasFulltextIndex) {
-                val fulltextHits = runCatching {
-                    searchFulltextLocked(trimmed, maxResults)
-                }.getOrElse { emptyList() }
-                if (fulltextHits.isNotEmpty()) {
-                    return@synchronized fulltextHits
+            val candidateLimit = (maxResults * 2).coerceAtLeast(6)
+
+            // 1. Direct exact/CI title probes for the raw query and its core encyclopedic terms
+            //    (prevents canonical articles like "Burn" from being buried by Xapian BM25).
+            val exactHits = ArrayList<ZimSearchHit>(4)
+            val seenExactPaths = HashSet<String>()
+            for (candidate in ZimSearchRanker.extractCoreTitleCandidates(trimmed)) {
+                val entry = runCatching { findEntryExactOrCaseInsensitiveLocked(candidate) }.getOrNull()
+                    ?: continue
+                val path = runCatching { entry.path }.getOrNull().orEmpty()
+                val title = runCatching { entry.title }.getOrNull().orEmpty()
+                if ((path.isNotBlank() || title.isNotBlank()) && seenExactPaths.add(path.ifBlank { title })) {
+                    exactHits.add(
+                        ZimSearchHit(
+                            title = title.ifBlank { path },
+                            path = path.ifBlank { title },
+                            snippet = "",
+                            score = 100,
+                        )
+                    )
                 }
             }
 
-            if (hasTitleIndex) {
-                val suggestionHits = runCatching {
-                    searchSuggestionsLocked(trimmed, maxResults)
+            // 2. Title suggestion search (fast prefix/title index).
+            val suggestionHits = if (hasTitleIndex) {
+                runCatching { searchSuggestionsLocked(trimmed, candidateLimit) }.getOrElse { emptyList() }
+            } else {
+                emptyList()
+            }
+
+            // 3. Full-text Xapian search (with relaxed keyword fallback when the full phrase has 0 hits).
+            val fulltextHits = if (hasFulltextIndex) {
+                val primary = runCatching {
+                    searchFulltextLocked(trimmed, candidateLimit)
                 }.getOrElse { emptyList() }
-                if (suggestionHits.isNotEmpty()) {
-                    return@synchronized suggestionHits
+                if (primary.isNotEmpty()) {
+                    primary
+                } else {
+                    val relaxed = ZimSearchRanker.buildRelaxedQuery(trimmed)
+                    if (relaxed != null) {
+                        runCatching { searchFulltextLocked(relaxed, candidateLimit) }.getOrElse { emptyList() }
+                    } else {
+                        emptyList()
+                    }
                 }
+            } else {
+                emptyList()
+            }
+
+            val fused = ZimSearchRanker.fuseHybridHits(
+                query = trimmed,
+                exactHits = exactHits,
+                suggestionHits = suggestionHits,
+                fulltextHits = fulltextHits,
+                maxResults = maxResults,
+            )
+            if (fused.isNotEmpty()) {
+                return@synchronized fused
             }
 
             runCatching {
@@ -212,7 +260,11 @@ class KiwixZimSource private constructor(
         val candidates = linkedSetOf(
             queryText,
             queryText.replaceFirstChar { it.uppercaseChar() },
-        )
+        ).apply {
+            if (queryText.length in 2..8) {
+                add(queryText.uppercase(java.util.Locale.ROOT))
+            }
+        }
         val hits = ArrayList<ZimSearchHit>(maxResults)
         val seenPaths = HashSet<String>()
 
@@ -256,13 +308,20 @@ class KiwixZimSource private constructor(
             }
         }
 
-        // 2. Exact title lookup (raw, underscore->space, and capitalized first char).
+        // 2. Exact title lookup (raw, underscore->space, dash-normalized, and capitalized first char).
+        val asciiDashKey = key.replace('\u2013', '-').replace('\u2014', '-').replace('\u2212', '-')
+        val enDashKey = key.replace('-', '\u2013')
         val titleCandidates = linkedSetOf(
             key,
+            asciiDashKey,
+            enDashKey,
             key.replace('_', ' '),
+            asciiDashKey.replace('_', ' '),
             key.replaceFirstChar { it.uppercaseChar() },
+            asciiDashKey.replaceFirstChar { it.uppercaseChar() },
             key.replace('_', ' ').replaceFirstChar { it.uppercaseChar() },
             key.lowercase().replaceFirstChar { it.uppercaseChar() },
+            asciiDashKey.lowercase().replaceFirstChar { it.uppercaseChar() },
         )
         for (candidate in titleCandidates) {
             if (safeHasEntryByTitle(candidate)) {
