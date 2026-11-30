@@ -47,6 +47,12 @@
 # ReLinker (used by JNIKiwix to load the .so files)
 -keep class com.getkeepsafe.relinker.** { *; }
 
+# ---- ML Kit GenAI Prompt / AICore (lazily initialized ONLY if com.google.android.aicore is present) ----
+-keep class com.google.mlkit.genai.** { *; }
+-keep interface com.google.mlkit.genai.** { *; }
+-keep class com.google.mlkit.common.sdkinternal.MlKitContext { *; }
+-dontwarn com.google.mlkit.genai.**
+
 # ---- Jsoup ----
 # Entities are loaded from bundled resources (org/jsoup/nodes/entities-*.properties); keep classes so the
 # resource lookups relative to them still resolve. Optional deps are not on Android.

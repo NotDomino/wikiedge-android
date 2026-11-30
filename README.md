@@ -11,7 +11,7 @@ WikiEdge has **zero `INTERNET` permission**. Android itself prevents the app fro
 ## Who It's For
 
 - **Off-grid, travel, and emergencies:** Hiking, camping, flights, or power outages — carry medical references, survival guides, and world knowledge in your pocket with no signal required.
-- **Privacy-first Android & GrapheneOS users:** Everything runs locally on your phone. A 100% Google-free (`foss`) build is available with zero Play Services or telemetry.
+- **Privacy-first Android & GrapheneOS users:** Everything runs locally on your phone with zero internet permission. Google/Pixel AI integration is never initialized at startup and stays completely dormant on GrapheneOS or any non-Google device.
 - **Tinkerers, students, and curious minds:** Plug in Wikipedia, iFixit repair manuals, travel guides, coding Q&A, or books and explore them conversationally.
 
 ---
@@ -28,18 +28,15 @@ WikiEdge has **zero `INTERNET` permission**. Android itself prevents the app fro
 
 ## Getting Started (3 Minutes)
 
-### 1. Download the right APK
-Grab the latest release from [GitHub Releases](https://github.com/NotDomino/wikiedge-android/releases/latest) (requires **Android 12+**, `arm64-v8a`):
-
-| Build | Best For | What's Inside |
-|---|---|---|
-| **`WikiEdge-*-foss.apk`** | **GrapheneOS, LineageOS, Samsung, or any de-Googled Android phone** | 100% Google-free. Runs standalone open-weights `.litertlm` AI models completely on-device. |
-| **`WikiEdge-*-pixel.apk`** | **Stock Google Pixel phones** | Adds built-in Pixel AI (Gemini Nano on Tensor NPU, 0 GB extra storage) alongside standalone `.litertlm` models. |
+### 1. Download the APK
+Grab the single universal APK from [GitHub Releases](https://github.com/NotDomino/wikiedge-android/releases/latest) (requires **Android 12+**, `arm64-v8a`). It works on **GrapheneOS, LineageOS, Samsung, Google Pixel, and any other Android 12+ phone** automatically:
+- On **non-Google / GrapheneOS phones**, WikiEdge runs standalone open-weights `.litertlm` models directly on-device and never initializes Google/ML Kit components.
+- On **stock Google Pixel phones**, WikiEdge automatically detects built-in Pixel AI (Gemini Nano on the Tensor NPU, 0 GB extra storage) alongside standalone `.litertlm` models.
 
 ### 2. Activate an AI brain
-Open WikiEdge and follow the guided setup. It checks your phone's RAM and recommends a model that fits comfortably:
+Open WikiEdge and follow the guided setup. It checks your phone's RAM and recommends the smoothest model for your device:
 - **Standalone models (works everywhere):** Opens a zero-login download link in your browser (e.g. Gemma 4 or Qwen 2.5 `.litertlm`). WikiEdge detects the finished download automatically and loads it.
-- **Built-in Pixel AI (`pixel` build only):** Uses the NPU model already on your Pixel with zero extra storage.
+- **Built-in Pixel AI (auto-detected on stock Pixels):** Uses the on-device NPU model already on your Pixel with zero extra storage.
 
 ### 3. Add one or more knowledge packs (`.zim`)
 Open **Get wikis** inside Onboarding or Vault to grab any pack in your browser — start small with **Simple Wikipedia (~200 MB)** or **WikiMed (~1.5 GB)**, or go all the way up to full English Wikipedia. Once downloaded, WikiEdge finds and enables it automatically.
@@ -68,14 +65,12 @@ Open **Get wikis** inside Onboarding or Vault to grab any pack in your browser �
 
 ### Build, Test & Verify
 ```bash
-# Run all JVM unit tests, Android Lint, and build signed release APKs for both flavors (foss & pixel)
-./gradlew testFossDebugUnitTest testPixelDebugUnitTest --rerun-tasks lintFossDebug lintPixelDebug assembleFossRelease assemblePixelRelease
+# Run all JVM unit tests, Android Lint, and build Debug + signed Release APKs
+./gradlew testDebugUnitTest --rerun-tasks lintDebug assembleDebug assembleRelease
 
-# Verify 16 KB page alignment & APK signatures
-"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/foss/release/app-foss-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/foss/release/app-foss-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/pixel/release/app-pixel-release.apk
-"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/pixel/release/app-pixel-release.apk
+# Verify 16 KB page alignment & APK signature
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/release/app-release.apk
+"$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose app/build/outputs/apk/release/app-release.apk
 ```
 
 Release signing reads `keystore.properties` **outside** the repository (lookup order: `-PwikiedgeKeystoreProps=...`, env `WIKIEDGE_KEYSTORE_PROPS`, `~/.config/wikiedge-keystore/keystore.properties`). Never commit keystores or signing credentials.
@@ -86,7 +81,7 @@ Release signing reads `keystore.properties` **outside** the repository (lookup o
 |---|---|
 | LiteRT-LM | `com.google.ai.edge.litertlm:litertlm-android:0.20.0` |
 | Google Tensor NPU Runtime | `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.0` |
-| ML Kit GenAI Prompt (`pixel` flavor only) | `com.google.mlkit:genai-prompt:1.0.0-beta5` (`INTERNET` + `datatransport` stripped) |
+| ML Kit GenAI Prompt (lazy-initialized only if AICore is installed) | `com.google.mlkit:genai-prompt:1.0.0-beta5` (`MlKitInitProvider`, `INTERNET`, `datatransport` stripped) |
 | libkiwix / libzim | `org.kiwix:libkiwix:2.7.0` (libzim 9.8.2) |
 | Jsoup | `org.jsoup:jsoup:1.24.1` |
 | Kotlin / Compose | Kotlin `2.4.21` / Compose BOM `2026.06.01` (Material 3) |

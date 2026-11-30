@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.util.Log
 import com.dom.wikiedge.zim.WikiToolEngine
+import com.google.mlkit.common.sdkinternal.MlKitContext
 import com.google.mlkit.genai.common.DownloadStatus
 import com.google.mlkit.genai.common.FeatureStatus
 import com.google.mlkit.genai.common.FunctionArgValue
@@ -131,6 +132,12 @@ class AiCoreEngine(
         profile: AiCoreProfile,
         onProgress: (message: String, progress: Float?) -> Unit,
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        val (installed, enabled, _) = inspectAiCorePackage()
+        if (!installed || !enabled) {
+            return@withContext Result.failure(
+                IllegalStateException("Android System AICore is not available on this device. Use a standalone .litertlm model instead."),
+            )
+        }
         val client = createClient(profile)
         try {
             var totalBytes = -1L
@@ -192,6 +199,12 @@ class AiCoreEngine(
         onProgress: (message: String, progress: Float?) -> Unit,
     ): Result<AiCoreProfileProbe> = withContext(Dispatchers.IO) {
         close()
+        val (installed, enabled, _) = inspectAiCorePackage()
+        if (!installed || !enabled) {
+            return@withContext Result.failure(
+                IllegalStateException("Android System AICore is not available on this device. Use a standalone .litertlm model instead."),
+            )
+        }
         val client = try {
             createClient(profile)
         } catch (t: Throwable) {
@@ -747,6 +760,7 @@ class AiCoreEngine(
     }
 
     private fun createClient(profile: AiCoreProfile): GenerativeModel {
+        ensureMlKitInitialized()
         val stage = if (profile.isPreview) ModelReleaseStage.PREVIEW else ModelReleaseStage.STABLE
         val pref = if (profile.isFull) ModelPreference.FULL else ModelPreference.FAST
         val config = generationConfig {
@@ -756,6 +770,21 @@ class AiCoreEngine(
             }
         }
         return Generation.getClient(config)
+    }
+
+    /**
+     * Lazily initializes ML Kit ONLY after [inspectAiCorePackage] confirmed Android System AICore
+     * is installed and enabled. Because `MlKitInitProvider` is removed from the manifest, ML Kit
+     * never initializes at startup or runs at all on GrapheneOS / non-Google devices.
+     */
+    private fun ensureMlKitInitialized() {
+        if (mlKitInitialized) return
+        synchronized(mlKitInitLock) {
+            if (!mlKitInitialized) {
+                runCatching { MlKitContext.initializeIfNeeded(appContext) }
+                mlKitInitialized = true
+            }
+        }
     }
 
     private fun inspectAiCorePackage(): Triple<Boolean, Boolean, String?> {
@@ -775,6 +804,9 @@ class AiCoreEngine(
 
     companion object {
         private const val TAG = "AiCoreEngine"
+        private val mlKitInitLock = Any()
+        @Volatile
+        private var mlKitInitialized: Boolean = false
         private const val MAX_TOOL_ROUNDS = 8
         internal const val MAX_TOOL_CALLS_PER_TURN = 12
         private const val MAX_COMPLETED_TURNS = 10

@@ -27,6 +27,26 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.WikiEdge">
 
+        <!-- Never auto-initialize ML Kit at app startup: AiCoreEngine checks PackageManager first
+             and lazily initializes ML Kit ONLY on devices where Android System AICore is installed
+             and enabled. On GrapheneOS / non-Google devices, ML Kit never runs at all. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+
+        <!-- Strip transitive Google datatransport telemetry background services/receivers
+             (WikiEdge has zero INTERNET permission and is 100% network-free). -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService"
+            tools:node="remove" />
+        <receiver
+            android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.AlarmManagerSchedulerBroadcastReceiver"
+            tools:node="remove" />
+
         <uses-native-library
             android:name="libOpenCL.so"
             android:required="false" />

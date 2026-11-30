@@ -28,8 +28,8 @@ android {
         applicationId = "com.dom.wikiedge"
         minSdk = 31
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.6.1"
+        versionCode = 11
+        versionName = "0.6.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a") // Pixel 10 Pro only; keeps the APK small
@@ -44,22 +44,6 @@ android {
                 keyAlias = keystoreProps.getProperty("keyAlias")
                 keyPassword = keystoreProps.getProperty("keyPassword")
             }
-        }
-    }
-
-    flavorDimensions += "distribution"
-    productFlavors {
-        create("foss") {
-            dimension = "distribution"
-            // Pure standalone offline build: zero Google Play Services, zero ML Kit, zero AICore IPC.
-            // Works on GrapheneOS, LineageOS, de-Googled phones, and any arm64 Android 12+ device.
-            buildConfigField("boolean", "AICORE_ENABLED", "false")
-        }
-        create("pixel") {
-            dimension = "distribution"
-            // Includes on-device Android System AICore (Gemini Nano 4 E4B/E2B) IPC for stock Pixel phones.
-            buildConfigField("boolean", "AICORE_ENABLED", "true")
-            proguardFile("proguard-rules-pixel.pro")
         }
     }
 
@@ -82,7 +66,6 @@ android {
 
     buildFeatures {
         compose = true
-        buildConfig = true
     }
 
     packaging {
@@ -122,7 +105,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.litertlm.android)
     implementation(libs.litert.npu.runtime.google.tensor)
-    "pixelImplementation"(libs.mlkit.genai.prompt)
+    implementation(libs.mlkit.genai.prompt)
     implementation(libs.libkiwix)
     implementation(libs.jsoup)
 
