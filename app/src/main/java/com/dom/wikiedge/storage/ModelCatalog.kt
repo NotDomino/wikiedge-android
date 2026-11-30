@@ -89,28 +89,49 @@ object ModelCatalog {
         QWEN_2_5_1_5B,
     )
 
+    /**
+     * Real-world `ActivityManager.MemoryInfo.totalMem` thresholds (Android reserves ~0.5–1.0 GB
+     * for kernel/modem/GPU carve-outs, so a 12 GB phone reports ~11.0–11.6 GB and an 8 GB phone
+     * reports ~7.1–7.8 GB).
+     */
+    const val RAM_HIGH_TIER_BYTES: Long = 10_500_000_000L // 12 GB+ devices -> Gemma 4 E4B
+    const val RAM_MID_TIER_BYTES: Long = 6_800_000_000L   // 8 GB devices -> Gemma 4 E2B; < 8 GB -> Qwen 2.5 1.5B
+
     /** Returns true when [socModel] (from `Build.SOC_MODEL`) identifies a Google Tensor G5 SoC. */
     fun isTensorG5(socModel: String?): Boolean =
         socModel?.contains("tensor g5", ignoreCase = true) == true
 
     /**
-     * Returns the curated model list ordered and marked as recommended for the current device SoC.
+     * Returns the curated model list ordered with the best fit for the current device SoC and
+     * total RAM first and marked `recommended = true`.
+     *
+     * - Google Tensor G5 (with >= 8 GB RAM or unknown RAM): recommends Gemma 4 E2B TPU (NPU).
+     * - Other chipsets:
+     *   - >= 12 GB RAM (or unknown RAM): recommends Gemma 4 E4B (3.66 GB).
+     *   - 8–11 GB RAM: recommends Gemma 4 E2B (2.59 GB) first for smooth memory headroom.
+     *   - < 8 GB RAM: recommends Qwen 2.5 1.5B (1.60 GB) first to avoid OOM crashes.
      */
-    fun forDevice(socModel: String?): List<CatalogModel> {
-        return if (isTensorG5(socModel)) {
-            listOf(
-                GEMMA_4_E2B_TPU_G5.copy(recommended = true),
-                GEMMA_4_E4B.copy(recommended = false),
-                GEMMA_4_E2B.copy(recommended = false),
-                QWEN_2_5_1_5B.copy(recommended = false),
-            )
-        } else {
-            ALL_MODELS
-                .filterNot { it.requiresTensorG5 }
-                .map { model ->
-                    model.copy(recommended = model.id == GEMMA_4_E4B.id)
-                }
+    fun forDevice(socModel: String?, totalRamBytes: Long = -1L): List<CatalogModel> {
+        val lowRam = totalRamBytes in 1L until RAM_MID_TIER_BYTES
+        val midRam = totalRamBytes in RAM_MID_TIER_BYTES until RAM_HIGH_TIER_BYTES
+
+        if (isTensorG5(socModel)) {
+            val ordered = if (lowRam) {
+                listOf(QWEN_2_5_1_5B, GEMMA_4_E2B_TPU_G5, GEMMA_4_E2B, GEMMA_4_E4B)
+            } else {
+                listOf(GEMMA_4_E2B_TPU_G5, GEMMA_4_E4B, GEMMA_4_E2B, QWEN_2_5_1_5B)
+            }
+            val recId = ordered.first().id
+            return ordered.map { it.copy(recommended = it.id == recId) }
         }
+
+        val ordered = when {
+            lowRam -> listOf(QWEN_2_5_1_5B, GEMMA_4_E2B, GEMMA_4_E4B)
+            midRam -> listOf(GEMMA_4_E2B, GEMMA_4_E4B, QWEN_2_5_1_5B)
+            else -> listOf(GEMMA_4_E4B, GEMMA_4_E2B, QWEN_2_5_1_5B)
+        }
+        val recId = ordered.first().id
+        return ordered.map { it.copy(recommended = it.id == recId) }
     }
 
     /**

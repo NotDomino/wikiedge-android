@@ -51,6 +51,26 @@ class ModelCatalogTest {
     }
 
     @Test
+    fun forDevice_adaptsRecommendationByDeviceRamTier() {
+        // 12 GB+ phone (~11.2 GB reported totalMem) -> Gemma 4 E4B
+        val highRam = ModelCatalog.forDevice("Snapdragon 8 Gen 3", totalRamBytes = 11_200_000_000L)
+        assertEquals(ModelCatalog.GEMMA_4_E4B.id, highRam[0].id)
+        assertTrue(highRam[0].recommended)
+
+        // 8 GB phone (~7.4 GB reported totalMem) -> Gemma 4 E2B first
+        val midRam = ModelCatalog.forDevice("Snapdragon 8 Gen 2", totalRamBytes = 7_400_000_000L)
+        assertEquals(ModelCatalog.GEMMA_4_E2B.id, midRam[0].id)
+        assertTrue(midRam[0].recommended)
+        assertFalse(midRam[1].recommended)
+
+        // 6 GB phone (~5.5 GB reported totalMem) -> Qwen 2.5 1.5B first
+        val lowRam = ModelCatalog.forDevice("Dimensity 7050", totalRamBytes = 5_500_000_000L)
+        assertEquals(ModelCatalog.QWEN_2_5_1_5B.id, lowRam[0].id)
+        assertTrue(lowRam[0].recommended)
+        assertFalse(lowRam[1].recommended)
+    }
+
+    @Test
     fun catalogEntriesHaveVerifiedPublicHuggingFaceDownloadUrls() {
         assertEquals(4, ModelCatalog.ALL_MODELS.size)
         for (model in ModelCatalog.ALL_MODELS) {

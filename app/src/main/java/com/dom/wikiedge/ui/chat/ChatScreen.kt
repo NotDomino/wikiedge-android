@@ -441,7 +441,7 @@ private fun ZeroZimHintBanner(onOpenVault: () -> Unit) {
             )
             Spacer(modifier = Modifier.width(8.dp))
             Text(
-                text = "No ZIMs enabled — answers come from base model memory (unverified).",
+                text = "No offline knowledge banks enabled — answers use unverified AI memory.",
                 style = MaterialTheme.typography.labelSmall,
                 color = colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
@@ -450,7 +450,7 @@ private fun ZeroZimHintBanner(onOpenVault: () -> Unit) {
                 onClick = onOpenVault,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
             ) {
-                Text("Vault", style = MaterialTheme.typography.labelSmall)
+                Text("Add wikis", style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -493,9 +493,9 @@ private fun ChatEmptyState(
         val subtitle = when {
             modelState is ModelState.Loading -> modelState.message
             modelState !is ModelState.Ready ->
-                "Swipe left or open Vault to activate a model and offline Kiwix archives."
+                "Swipe left or open Vault to activate an AI model and add offline .zim knowledge banks."
             enabledZimCount == 0 ->
-                "Model ready on ${modelState.backend}. Swipe left for Vault to enable ZIM archives, or chat using base memory."
+                "Model ready on ${modelState.backend}. Add any .zim source in Vault (Wikipedia, WikiMed, iFixit, travel, coding) for cited answers, or chat now."
             else -> {
                 val sources = enabledZimLabels.joinToString(", ")
                 "Ready on ${modelState.backend} · $sources\nSwipe right for History · Swipe left for Vault"

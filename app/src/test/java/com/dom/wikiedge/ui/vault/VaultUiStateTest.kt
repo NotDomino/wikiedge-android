@@ -114,5 +114,20 @@ class VaultUiStateTest {
             aiCoreReadiness = AiCoreReadinessSnapshot(isChecking = true),
         )
         assertFalse(checkingReturning.shouldShowSetupChecklistInline)
+
+        // GrapheneOS user with standalone .litertlm model + All-files + ZIM passes all checks & tucks checklist
+        val grapheneOsReady = VaultUiState(
+            modelState = ModelState.Ready(
+                backend = "NPU",
+                modelPath = "/storage/emulated/0/Download/gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+            ),
+            hasAllFilesAccess = true,
+            hasCompletedInitialSetup = true,
+            aiCoreReadiness = AiCoreReadinessSnapshot(aicoreInstalled = false, isChecking = false),
+            discoveredZims = listOf(enabledZim()),
+        )
+        assertTrue(grapheneOsReady.isLocalModelActive)
+        assertTrue(grapheneOsReady.allSetupChecksPassed)
+        assertFalse(grapheneOsReady.shouldShowSetupChecklistInline)
     }
 }

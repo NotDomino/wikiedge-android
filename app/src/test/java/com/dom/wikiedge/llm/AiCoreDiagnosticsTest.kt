@@ -133,6 +133,42 @@ class AiCoreDiagnosticsTest {
     }
 
     @Test
+    fun checklist_allGreenOnGrapheneOsWithStandaloneLitertlmModel() {
+        val grapheneOs = AiCoreReadinessSnapshot(
+            aicoreInstalled = false,
+            aicoreEnabled = false,
+            isChecking = false,
+        )
+        val items = AiCoreDiagnostics.buildChecklist(
+            snapshot = grapheneOs,
+            selectedProfile = AiCoreProfile.NANO_4_FULL,
+            hasAllFilesAccess = true,
+            enabledZimCount = 1,
+            hasLocalModelFile = true,
+            isLocalModelActive = true,
+            activeLocalModelName = "gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+        )
+        assertEquals(3, items.size)
+        assertTrue("Expected all 3 standalone checklist items PASS: $items", items.all { it.status == CheckStatus.PASS })
+        assertTrue(items[0].detail.contains("gemma-4-E2B-it_Google_Tensor_G5.litertlm"))
+    }
+
+    @Test
+    fun checklist_offersGetWikisActionWhenZeroZimsEnabled() {
+        val grapheneOs = AiCoreReadinessSnapshot(aicoreInstalled = false, isChecking = false)
+        val items = AiCoreDiagnostics.buildChecklist(
+            snapshot = grapheneOs,
+            selectedProfile = AiCoreProfile.NANO_4_FULL,
+            hasAllFilesAccess = true,
+            enabledZimCount = 0,
+            hasLocalModelFile = true,
+        )
+        val zimItem = items.first { it.id == "zim_archives" }
+        assertEquals(CheckStatus.WARNING, zimItem.status)
+        assertEquals(ChecklistAction.OPEN_ZIM_CATALOG, zimItem.action)
+    }
+
+    @Test
     fun formatGenAiError_explainsQuotaSafetyAndUpdateClearly() {
         assertTrue(AiCoreDiagnostics.formatGenAiError(AiCoreDiagnostics.ERR_BATTERY_QUOTA_EXCEEDED).contains("quota"))
         assertTrue(AiCoreDiagnostics.formatGenAiError(AiCoreDiagnostics.ERR_RESPONSE_PROCESSING).contains("safety"))

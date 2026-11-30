@@ -28,8 +28,8 @@ android {
         applicationId = "com.dom.wikiedge"
         minSdk = 31
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.4.3"
+        versionCode = 8
+        versionName = "0.5.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a") // Pixel 10 Pro only; keeps the APK small

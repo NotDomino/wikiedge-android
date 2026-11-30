@@ -143,6 +143,17 @@ class VaultPreferences(context: Context) {
         }
     }
 
+    fun hasDismissedOnboarding(): Boolean =
+        prefs.getBoolean(KEY_ONBOARDING_DISMISSED, false)
+
+    fun markOnboardingDismissed() {
+        if (!hasDismissedOnboarding()) {
+            prefs.edit()
+                .putBoolean(KEY_ONBOARDING_DISMISSED, true)
+                .apply()
+        }
+    }
+
     fun getCachedAiSuggestions(expectedFingerprint: String): List<String>? {
         val storedFp = prefs.getString(KEY_SUGGESTION_FINGERPRINT, null) ?: return null
         if (storedFp != expectedFingerprint) return null
@@ -189,6 +200,7 @@ class VaultPreferences(context: Context) {
         private const val KEY_LAST_MODEL_NAME = "last_model_name"
         private const val KEY_AUTO_LOAD_LAST_MODEL = "auto_load_last_model"
         private const val KEY_INITIAL_SETUP_COMPLETED = "initial_setup_completed"
+        private const val KEY_ONBOARDING_DISMISSED = "onboarding_dismissed"
         private const val KEY_SUGGESTION_FINGERPRINT = "ai_suggestion_fingerprint"
         private const val KEY_SUGGESTION_ITEMS = "ai_suggestion_items"
         private const val KEY_SCAN_CACHE = "scan_cache_v1"

@@ -6,8 +6,13 @@ An offline-first Android RAG assistant pairing **on-device Gemma 4 / Gemini Nano
 
 ---
 
-## Highlights (v0.4.3)
+## Highlights (v0.5.0)
 
+- **Guided First-Run Onboarding & Modular Knowledge Bank Catalog:**
+  - Welcoming 3-step setup walkthrough tailored to brand-new users with zero prior models, `.zim` files, or Kiwix installed (still 100% network-free — zero `INTERNET` permission).
+  - **Device-Aware AI Recommendations:** Automatically picks the smoothest AI backend for your phone — built-in Pixel AICore (0 GB extra storage), Tensor G5 NPU `.litertlm`, or RAM-aware standalone open-weights models (`Gemma 4 E4B` on 12 GB+ RAM, `Gemma 4 E2B` on 8 GB RAM, `Qwen 2.5 1.5B` on < 8 GB RAM).
+  - **Browser-Direct `.zim` Knowledge Banks (No Kiwix App Required):** Curated evergreen shelves for Quick Starter Simple Wikipedia, WikiMed, English Wikipedia (`mini`/`nopic`), iFixit repair guides, Wikivoyage travel guides, Stack Exchange Q&A, and Project Gutenberg — drop in *any* `.zim` source and the AI searches and cites across all of them.
+  - **Zero-Friction Download → Open:** Auto-detects finished browser downloads in `Download/` to auto-load your first model and auto-enable your first `.zim`, plus an optional **Copy into WikiEdge storage** (`ZimFileImporter`) fallback if All-files access is declined.
 - **Dual On-Device AI Backends:**
   - **Standalone `.litertlm` Models (LiteRT-LM):** Runs open-weights Gemma 4 `.litertlm` bundles strictly in-process with **Tensor G5 NPU → GPU → CPU** automatic fallback and native-crash protection — ideal for GrapheneOS, non-AICore devices, zero-IPC privacy, or unlimited quota-free offline use. Includes a built-in zero-login Apache-2.0 model catalog (opens in your browser while WikiEdge stays network-free).
   - **Built-in Pixel AI (Android System AICore):** Uses **Gemini Nano 4 Full (Gemma 4 E4B)** or **Nano 4 Fast (Gemma 4 E2B)** directly on the Tensor NPU with **0 GB extra app storage** and native `FunctionDeclaration` wiki tool calling (~23–34 tok/s on Pixel 10 Pro Tensor G5).
@@ -54,7 +59,7 @@ An offline-first Android RAG assistant pairing **on-device Gemma 4 / Gemini Nano
 ### Build & Test Commands
 
 ```bash
-# Run all 108 JVM unit tests, Android Lint, and build Debug + Release APKs
+# Run all 122 JVM unit tests, Android Lint, and build Debug + Release APKs
 ./gradlew testDebugUnitTest --rerun-tasks lintDebug assembleDebug assembleRelease
 
 # Verify 16 KB page alignment & APK signature

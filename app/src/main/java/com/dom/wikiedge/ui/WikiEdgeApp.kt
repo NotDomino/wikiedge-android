@@ -33,6 +33,7 @@ import com.dom.wikiedge.ui.chat.ChatScreen
 import com.dom.wikiedge.ui.chat.ChatViewModel
 import com.dom.wikiedge.ui.history.HistoryScreen
 import com.dom.wikiedge.ui.history.HistoryViewModel
+import com.dom.wikiedge.ui.onboarding.OnboardingScreen
 import com.dom.wikiedge.ui.vault.VaultScreen
 import com.dom.wikiedge.ui.vault.VaultViewModel
 import kotlinx.coroutines.launch
@@ -68,18 +69,20 @@ fun WikiEdgeApp(
         }
     }
 
-    // App start and every return (e.g. from the All-files Settings screen): re-check the grant.
+    // App start and every return (e.g. from Settings or browser): re-check permissions & downloads.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                vaultViewModel.onAppResumed()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> vaultViewModel.onAppResumed()
+                Lifecycle.Event.ON_PAUSE -> vaultViewModel.onAppPaused()
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    if (vaultState.showPermissionSheet) {
+    if (vaultState.showPermissionSheet && !vaultState.showOnboarding) {
         AllFilesAccessSheet(
             onGrant = {
                 openAllFilesAccessSettings(context)?.let { vaultViewModel.reportUiError(it) }
@@ -97,58 +100,76 @@ fun WikiEdgeApp(
         contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
     ) { innerPadding ->
-        HorizontalPager(
-            state = pagerState,
-            beyondViewportPageCount = 1,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .consumeWindowInsets(innerPadding)
-                .imePadding(),
-        ) { page ->
-            when (page) {
-                PAGE_HISTORY -> {
-                    HistoryScreen(
-                        viewModel = historyViewModel,
-                        onOpenLinkedChat = { sessionId ->
-                            chatViewModel.openSession(sessionId)
-                            scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
-                        },
-                        onBackToChat = {
-                            scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
-                        },
-                        onShowSnackbar = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+        if (vaultState.showOnboarding) {
+            OnboardingScreen(
+                viewModel = vaultViewModel,
+                onFinished = { openVault ->
+                    scope.launch {
+                        pagerState.scrollToPage(if (openVault) PAGE_VAULT else PAGE_CHAT)
+                    }
+                },
+                onShowSnackbar = { msg ->
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding),
+            )
+        } else {
+            HorizontalPager(
+                state = pagerState,
+                beyondViewportPageCount = 1,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .imePadding(),
+            ) { page ->
+                when (page) {
+                    PAGE_HISTORY -> {
+                        HistoryScreen(
+                            viewModel = historyViewModel,
+                            onOpenLinkedChat = { sessionId ->
+                                chatViewModel.openSession(sessionId)
+                                scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
+                            },
+                            onBackToChat = {
+                                scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
+                            },
+                            onShowSnackbar = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
-                PAGE_CHAT -> {
-                    ChatScreen(
-                        viewModel = chatViewModel,
-                        onNavigateToHistory = {
-                            scope.launch { pagerState.animateScrollToPage(PAGE_HISTORY) }
-                        },
-                        onNavigateToVault = {
-                            scope.launch { pagerState.animateScrollToPage(PAGE_VAULT) }
-                        },
-                        vaultNeedsAttention = vaultNeedsAttention,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                    PAGE_CHAT -> {
+                        ChatScreen(
+                            viewModel = chatViewModel,
+                            onNavigateToHistory = {
+                                scope.launch { pagerState.animateScrollToPage(PAGE_HISTORY) }
+                            },
+                            onNavigateToVault = {
+                                scope.launch { pagerState.animateScrollToPage(PAGE_VAULT) }
+                            },
+                            vaultNeedsAttention = vaultNeedsAttention,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
 
-                PAGE_VAULT -> {
-                    VaultScreen(
-                        viewModel = vaultViewModel,
-                        onBackToChat = {
-                            scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
-                        },
-                        onShowSnackbar = { msg ->
-                            scope.launch { snackbarHostState.showSnackbar(msg) }
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    PAGE_VAULT -> {
+                        VaultScreen(
+                            viewModel = vaultViewModel,
+                            onBackToChat = {
+                                scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
+                            },
+                            onShowSnackbar = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
                 }
             }
         }

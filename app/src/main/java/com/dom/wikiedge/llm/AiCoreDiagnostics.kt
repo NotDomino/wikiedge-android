@@ -51,6 +51,8 @@ enum class ChecklistAction {
     TRIGGER_AICORE_DOWNLOAD,
     GRANT_ALL_FILES_ACCESS,
     REFRESH_CHECKS,
+    OPEN_MODEL_PICKER,
+    OPEN_ZIM_CATALOG,
 }
 
 data class SetupChecklistItem(
@@ -151,6 +153,10 @@ object AiCoreDiagnostics {
     /**
      * Builds the provable on-device Setup Checklist shown in the Vault screen so any new user
      * sees exactly what is verified vs what needs enabling on their phone.
+     *
+     * Backend-aware: when a standalone `.litertlm` model is active (or available on a device without
+     * Android System AICore, such as GrapheneOS), builds a clean 3-step standalone checklist so
+     * users are never blocked by unavailable AICore checks.
      */
     fun buildChecklist(
         snapshot: AiCoreReadinessSnapshot,
@@ -158,9 +164,29 @@ object AiCoreDiagnostics {
         hasAllFilesAccess: Boolean,
         enabledZimCount: Int,
         hasLocalModelFile: Boolean,
+        isLocalModelActive: Boolean = false,
+        activeLocalModelName: String? = null,
     ): List<SetupChecklistItem> {
+        val useStandaloneChecklist = isLocalModelActive ||
+            (!snapshot.isChecking && !snapshot.aicoreInstalled && hasLocalModelFile)
+
+        if (useStandaloneChecklist) {
+            return buildStandaloneChecklist(
+                hasAllFilesAccess = hasAllFilesAccess,
+                enabledZimCount = enabledZimCount,
+                hasLocalModelFile = hasLocalModelFile,
+                isLocalModelActive = isLocalModelActive,
+                activeLocalModelName = activeLocalModelName,
+            )
+        }
+
         val items = ArrayList<SetupChecklistItem>(5)
-        val probe = snapshot.probeFor(selectedProfile)
+        val effectiveProfile = if (snapshot.probeFor(selectedProfile).isAvailable) {
+            selectedProfile
+        } else {
+            bestAvailableProfile(snapshot) ?: selectedProfile
+        }
+        val probe = snapshot.probeFor(effectiveProfile)
 
         // 1. Android System AICore package presence & version.
         items += when {
@@ -187,17 +213,17 @@ object AiCoreDiagnostics {
                 id = "aicore_pkg",
                 title = "Android AICore system service",
                 status = CheckStatus.ACTION_REQUIRED,
-                detail = "AICore is installed but disabled. Enable Android System AICore in Settings or Play Store.",
+                detail = "AICore is installed but disabled. Enable Android System AICore in Settings or Play Store, or download a standalone .litertlm model.",
                 action = ChecklistAction.OPEN_AICORE_PLAY_STORE,
                 actionLabel = "Open AICore",
             )
             else -> SetupChecklistItem(
                 id = "aicore_pkg",
                 title = "Android AICore system service",
-                status = if (hasLocalModelFile) CheckStatus.WARNING else CheckStatus.UNAVAILABLE,
-                detail = "Not installed on this OS (e.g. GrapheneOS or unsupported device). Use a standalone .litertlm model below instead.",
-                action = ChecklistAction.OPEN_AICORE_PLAY_STORE,
-                actionLabel = "Check Play Store",
+                status = CheckStatus.UNAVAILABLE,
+                detail = "Not installed on this OS (e.g. GrapheneOS or non-Pixel device). Download a standalone .litertlm model instead.",
+                action = ChecklistAction.OPEN_MODEL_PICKER,
+                actionLabel = "Get model",
             )
         }
 
@@ -205,19 +231,21 @@ object AiCoreDiagnostics {
         items += when {
             snapshot.isChecking -> SetupChecklistItem(
                 id = "aicore_model",
-                title = "${selectedProfile.shortLabel} model readiness",
+                title = "${effectiveProfile.shortLabel} model readiness",
                 status = CheckStatus.CHECKING,
-                detail = "Probing AICore for ${selectedProfile.displayName}…",
+                detail = "Probing AICore for ${effectiveProfile.displayName}…",
             )
             !snapshot.aicoreInstalled || !snapshot.aicoreEnabled -> SetupChecklistItem(
                 id = "aicore_model",
-                title = "${selectedProfile.shortLabel} model readiness",
-                status = CheckStatus.UNAVAILABLE,
-                detail = "Requires Android System AICore above, or download a standalone .litertlm model below.",
+                title = "On-device AI model",
+                status = CheckStatus.ACTION_REQUIRED,
+                detail = "Download a standalone .litertlm model (zero login, runs 100% locally).",
+                action = ChecklistAction.OPEN_MODEL_PICKER,
+                actionLabel = "Get model",
             )
             probe.isAvailable -> SetupChecklistItem(
                 id = "aicore_model",
-                title = "${selectedProfile.shortLabel} model readiness",
+                title = "${effectiveProfile.shortLabel} model readiness",
                 status = CheckStatus.PASS,
                 detail = buildString {
                     append("Ready on NPU")
@@ -229,7 +257,7 @@ object AiCoreDiagnostics {
             )
             probe.isDownloadable -> SetupChecklistItem(
                 id = "aicore_model",
-                title = "${selectedProfile.shortLabel} model readiness",
+                title = "${effectiveProfile.shortLabel} model readiness",
                 status = CheckStatus.ACTION_REQUIRED,
                 detail = "Supported on this phone, not downloaded into AICore yet. Tap Download via AICore (system-managed, zero app storage).",
                 action = ChecklistAction.TRIGGER_AICORE_DOWNLOAD,
@@ -237,13 +265,13 @@ object AiCoreDiagnostics {
             )
             probe.isDownloading -> SetupChecklistItem(
                 id = "aicore_model",
-                title = "${selectedProfile.shortLabel} model readiness",
+                title = "${effectiveProfile.shortLabel} model readiness",
                 status = CheckStatus.CHECKING,
                 detail = "System AICore is downloading the model in the background. Tap Re-check in a moment.",
                 action = ChecklistAction.REFRESH_CHECKS,
                 actionLabel = "Re-check",
             )
-            else -> unavailableModelChecklistItem(selectedProfile, probe)
+            else -> unavailableModelChecklistItem(effectiveProfile, probe)
         }
 
         // 3. Native wiki tool calling & system instructions verification.
@@ -270,41 +298,94 @@ object AiCoreDiagnostics {
                         if (!probe.supportsSystemPrompt) add("system instructions")
                     }
                     append("AICore did not report ${missing.joinToString(" and ")}. ")
-                    append("WikiEdge will still try tool calls; use a .litertlm model below if tools don't trigger.")
+                    append("WikiEdge will still try tool calls; use a .litertlm model if tools don't trigger.")
                 },
             )
             else -> SetupChecklistItem(
                 id = "aicore_tools",
                 title = "Wiki tool calling & system prompt",
                 status = CheckStatus.WARNING,
-                detail = "Will be verified automatically once ${selectedProfile.shortLabel} is available.",
+                detail = "Will be verified automatically once a model is active.",
             )
         }
 
-        // 4. All-files access for Kiwix ZIM archives.
-        items += if (hasAllFilesAccess) {
+        // 4. All-files access for offline ZIM archives.
+        items += buildAllFilesChecklistItem(hasAllFilesAccess)
+
+        // 5. Offline ZIM knowledge banks enabled.
+        items += buildZimChecklistItem(enabledZimCount)
+
+        return items
+    }
+
+    private fun buildStandaloneChecklist(
+        hasAllFilesAccess: Boolean,
+        enabledZimCount: Int,
+        hasLocalModelFile: Boolean,
+        isLocalModelActive: Boolean,
+        activeLocalModelName: String?,
+    ): List<SetupChecklistItem> {
+        val modelItem = when {
+            isLocalModelActive -> SetupChecklistItem(
+                id = "local_model",
+                title = "Standalone AI model (.litertlm)",
+                status = CheckStatus.PASS,
+                detail = buildString {
+                    append("Loaded locally")
+                    if (!activeLocalModelName.isNullOrBlank()) {
+                        append(" · ")
+                        append(activeLocalModelName)
+                    }
+                },
+            )
+            hasLocalModelFile -> SetupChecklistItem(
+                id = "local_model",
+                title = "Standalone AI model (.litertlm)",
+                status = CheckStatus.PASS,
+                detail = "Model file found on device — tap Load in AI Model above to start chatting.",
+                action = ChecklistAction.OPEN_MODEL_PICKER,
+                actionLabel = "Choose",
+            )
+            else -> SetupChecklistItem(
+                id = "local_model",
+                title = "Standalone AI model (.litertlm)",
+                status = CheckStatus.ACTION_REQUIRED,
+                detail = "Download a zero-login .litertlm model to run AI 100% locally.",
+                action = ChecklistAction.OPEN_MODEL_PICKER,
+                actionLabel = "Get model",
+            )
+        }
+        return listOf(
+            modelItem,
+            buildAllFilesChecklistItem(hasAllFilesAccess),
+            buildZimChecklistItem(enabledZimCount),
+        )
+    }
+
+    private fun buildAllFilesChecklistItem(hasAllFilesAccess: Boolean): SetupChecklistItem =
+        if (hasAllFilesAccess) {
             SetupChecklistItem(
                 id = "all_files",
-                title = "All-files storage access",
+                title = "Automatic download detection",
                 status = CheckStatus.PASS,
-                detail = "Granted — Kiwix .zim archives open directly in place.",
+                detail = "All-files access granted — .zim archives and models open directly in place.",
             )
         } else {
             SetupChecklistItem(
                 id = "all_files",
-                title = "All-files storage access",
+                title = "Automatic download detection",
                 status = CheckStatus.ACTION_REQUIRED,
-                detail = "Required so WikiEdge can find and open your multi-GB Kiwix .zim files without Android blocking them.",
+                detail = "Recommended so WikiEdge auto-detects downloads in Download/ and opens large .zim files without copying them.",
                 action = ChecklistAction.GRANT_ALL_FILES_ACCESS,
                 actionLabel = "Grant",
             )
         }
 
-        // 5. Offline ZIM archives enabled.
-        items += if (enabledZimCount > 0) {
+    private fun buildZimChecklistItem(enabledZimCount: Int): SetupChecklistItem =
+        if (enabledZimCount > 0) {
             SetupChecklistItem(
                 id = "zim_archives",
-                title = "Offline ZIM knowledge base",
+                title = "Offline knowledge banks (.zim)",
                 status = CheckStatus.PASS,
                 detail = if (enabledZimCount == 1) {
                     "1 offline archive enabled and ready for citations."
@@ -315,14 +396,13 @@ object AiCoreDiagnostics {
         } else {
             SetupChecklistItem(
                 id = "zim_archives",
-                title = "Offline ZIM knowledge base",
+                title = "Offline knowledge banks (.zim)",
                 status = CheckStatus.WARNING,
-                detail = "No .zim archives enabled yet. Switch on Wikipedia / WikiMed below for grounded offline answers.",
+                detail = "No .zim sources enabled yet. Download Wikipedia, WikiMed, iFixit, or any .zim file to turn it into a searchable knowledge bank.",
+                action = ChecklistAction.OPEN_ZIM_CATALOG,
+                actionLabel = "Get wikis",
             )
         }
-
-        return items
-    }
 
     private fun unavailableModelChecklistItem(
         profile: AiCoreProfile,

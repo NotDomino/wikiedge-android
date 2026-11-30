@@ -22,6 +22,24 @@ object PromptSuggestionEngine {
         "How does celestial navigation work without GPS?",
     )
 
+    private val DEFAULT_REPAIR_PROMPTS = listOf(
+        "How do I safely replace a laptop battery?",
+        "What tools are needed for phone screen repair?",
+        "How do I troubleshoot a laptop that won't boot?",
+    )
+
+    private val DEFAULT_TRAVEL_PROMPTS = listOf(
+        "What are the best ways to get around Tokyo?",
+        "Essential safety tips for traveling offline?",
+        "How do I plan a multi-day rail pass route?",
+    )
+
+    private val DEFAULT_TECH_PROMPTS = listOf(
+        "How does SSH key authentication work?",
+        "How do I diagnose high disk I/O on Linux?",
+        "What is the difference between TCP and UDP?",
+    )
+
     /**
      * Generates up to [limit] tailored suggestions from recent [sessions] and optional local ZIM
      * related titles, deduplicated against questions the user already asked.
@@ -32,11 +50,13 @@ object PromptSuggestionEngine {
         relatedTitlesProvider: (String) -> List<String> = { emptyList() },
         limit: Int = 3,
     ): List<String> {
-        val hasMed = enabledZimLabels.any { it.contains("med", ignoreCase = true) }
-        val defaults = if (hasMed || enabledZimLabels.isEmpty()) {
-            DEFAULT_MEDICAL_PROMPTS
-        } else {
-            DEFAULT_GENERAL_PROMPTS
+        val joinedLabels = enabledZimLabels.joinToString(" ").lowercase(Locale.ROOT)
+        val defaults = when {
+            joinedLabels.contains("med") || enabledZimLabels.isEmpty() -> DEFAULT_MEDICAL_PROMPTS
+            joinedLabels.contains("ifixit") || joinedLabels.contains("repair") -> DEFAULT_REPAIR_PROMPTS
+            joinedLabels.contains("voyage") || joinedLabels.contains("travel") -> DEFAULT_TRAVEL_PROMPTS
+            joinedLabels.contains("stack") || joinedLabels.contains("devdocs") || joinedLabels.contains("ubuntu") -> DEFAULT_TECH_PROMPTS
+            else -> DEFAULT_GENERAL_PROMPTS
         }
 
         if (sessions.isEmpty()) return defaults.take(limit)

@@ -121,6 +121,7 @@ fun VaultScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var showModelPickerSheet by rememberSaveable { mutableStateOf(false) }
+    var showZimCatalogSheet by rememberSaveable { mutableStateOf(false) }
     var showSetupAndStorageSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
@@ -162,6 +163,10 @@ fun VaultScreen(
                 viewModel.showPermissionSheet()
             ChecklistAction.REFRESH_CHECKS ->
                 viewModel.refreshAiCoreReadiness()
+            ChecklistAction.OPEN_MODEL_PICKER ->
+                showModelPickerSheet = true
+            ChecklistAction.OPEN_ZIM_CATALOG ->
+                showZimCatalogSheet = true
         }
     }
 
@@ -261,19 +266,31 @@ fun VaultScreen(
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // 1. Active Model & performance (tok/s) hero card — with "Change model" instead of "Unload"
+            // 1. Active Model & performance (tok/s) hero card — with direct Load CTA when idle + local model exists
             item(key = "active_model_card") {
+                val quickLoadModel = state.discoveredModels.firstOrNull { it.supported }
                 ActiveModelCard(
                     modelState = state.modelState,
                     metrics = state.metrics,
                     importProgress = state.importProgress,
+                    quickLoadModel = quickLoadModel,
                     gpuDisabled = state.gpuDisabled,
                     npuDisabled = state.npuDisabled,
+                    onQuickLoadModel = { quickLoadModel?.let { viewModel.loadModel(it) } },
                     onChangeModel = { showModelPickerSheet = true },
                     onCancelImport = { viewModel.cancelModelImport() },
                     onRetryNpu = { viewModel.retryNpu() },
                     onRetryGpu = { viewModel.retryGpu() },
                 )
+            }
+
+            state.zimImportProgress?.let { zimCopy ->
+                item(key = "zim_import_progress") {
+                    ZimImportProgressCard(
+                        progress = zimCopy,
+                        onCancel = { viewModel.cancelZimImport() },
+                    )
+                }
             }
 
             if (state.activeDownloads.isNotEmpty()) {
@@ -302,11 +319,10 @@ fun VaultScreen(
 
             // 3. Offline Knowledge (.zim Archives) — immediately reachable without scrolling walls of text
             item(key = "zims_header") {
-                SectionHeaderRow(
-                    title = "Offline Knowledge",
+                OfflineKnowledgeHeaderRow(
                     countLabel = "${state.enabledZimCount} of ${state.discoveredZims.size} ZIMs enabled",
-                    actionLabel = "Add .zim",
-                    onAction = {
+                    onGetWikis = { showZimCatalogSheet = true },
+                    onAddZim = {
                         try {
                             pickZimsLauncher.launch(arrayOf("*/*"))
                         } catch (t: Throwable) {
@@ -318,15 +334,16 @@ fun VaultScreen(
 
             if (state.discoveredZims.isEmpty()) {
                 item(key = "zims_empty") {
-                    EmptySectionCard(
-                        text = if (state.hasAllFilesAccess) {
-                            if (state.isScanning) {
-                                "Looking for .zim archives…"
-                            } else {
-                                "No .zim archives found yet. Add Kiwix files via \"Add .zim\" or open Setup & Storage below."
+                    EmptyKnowledgeCard(
+                        isScanning = state.isScanning,
+                        hasAllFilesAccess = state.hasAllFilesAccess,
+                        onBrowseKnowledgeBanks = { showZimCatalogSheet = true },
+                        onPickZim = {
+                            try {
+                                pickZimsLauncher.launch(arrayOf("*/*"))
+                            } catch (t: Throwable) {
+                                viewModel.reportUiError("Could not open ZIM picker: ${t.message ?: t.javaClass.simpleName}")
                             }
-                        } else {
-                            "Grant All-files access so WikiEdge finds your Kiwix library automatically, or tap \"Add .zim\"."
                         },
                     )
                 }
@@ -391,6 +408,26 @@ fun VaultScreen(
         )
     }
 
+    // Knowledge Bank Catalog Bottom Sheet ("Get wikis")
+    if (showZimCatalogSheet) {
+        ZimCatalogSheet(
+            shelves = state.zimCatalogShelves,
+            freeStorageBytes = state.freeStorageBytes,
+            hasAllFilesAccess = state.hasAllFilesAccess,
+            onDismiss = { showZimCatalogSheet = false },
+            onBrowseStarted = { viewModel.onZimCatalogBrowseStarted(it) },
+            onPickZimFile = {
+                try {
+                    pickZimsLauncher.launch(arrayOf("*/*"))
+                } catch (t: Throwable) {
+                    viewModel.reportUiError("Could not open ZIM picker: ${t.message ?: t.javaClass.simpleName}")
+                }
+            },
+            onGrantAllFiles = { viewModel.showPermissionSheet() },
+            onError = { viewModel.reportUiError(it) },
+        )
+    }
+
     // Tucked-away Setup Checklist & Storage Sheet
     if (showSetupAndStorageSheet) {
         SetupAndStorageSheet(
@@ -398,7 +435,10 @@ fun VaultScreen(
             onDismiss = { showSetupAndStorageSheet = false },
             onRefreshChecks = { viewModel.refreshAiCoreReadiness() },
             onChecklistAction = { action ->
-                if (action == ChecklistAction.GRANT_ALL_FILES_ACCESS) {
+                if (action == ChecklistAction.GRANT_ALL_FILES_ACCESS ||
+                    action == ChecklistAction.OPEN_MODEL_PICKER ||
+                    action == ChecklistAction.OPEN_ZIM_CATALOG
+                ) {
                     showSetupAndStorageSheet = false
                 }
                 handleChecklistAction(action)
@@ -427,6 +467,25 @@ fun VaultScreen(
             },
             onRemoveFolder = { viewModel.removeGrantedFolder(it) },
             onToggleAutoLoad = { viewModel.setAutoLoadLastModel(it) },
+            onReopenGuidedSetup = {
+                showSetupAndStorageSheet = false
+                viewModel.reopenOnboarding()
+            },
+        )
+    }
+
+    // SAF-blocked ZIM fallback dialog: Grant All-files OR Copy into WikiEdge storage
+    state.pendingBlockedZim?.let { blocked ->
+        BlockedZimFallbackDialog(
+            displayName = blocked.displayName,
+            sizeBytes = blocked.sizeBytes,
+            freeStorageBytes = state.freeStorageBytes,
+            onGrantAllFiles = {
+                viewModel.dismissPendingBlockedZim()
+                openAllFilesAccessSettings(context)?.let { viewModel.reportUiError(it) }
+            },
+            onCopyIntoAppStorage = { viewModel.importPendingBlockedZim() },
+            onDismiss = { viewModel.dismissPendingBlockedZim() },
         )
     }
 
@@ -495,8 +554,10 @@ private fun ActiveModelCard(
     modelState: ModelState,
     metrics: Metrics,
     importProgress: ImportProgress.Copying?,
+    quickLoadModel: DiscoveredModel?,
     gpuDisabled: Boolean,
     npuDisabled: Boolean,
+    onQuickLoadModel: () -> Unit,
     onChangeModel: () -> Unit,
     onCancelImport: () -> Unit,
     onRetryNpu: () -> Unit,
@@ -734,25 +795,53 @@ private fun ActiveModelCard(
                 }
 
                 ModelState.Idle -> {
-                    Text(
-                        text = "Choose built-in Gemini Nano 4 (zero extra storage) or a standalone .litertlm model.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colorScheme.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    ) {
-                        if (npuDisabled) {
-                            TextButton(onClick = onRetryNpu) { Text("Retry NPU") }
+                    if (quickLoadModel != null) {
+                        Text(
+                            text = "Found ${quickLoadModel.name} (${StorageFilterRules.formatByteSize(quickLoadModel.sizeBytes)}) on device — ready to load.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (npuDisabled) {
+                                TextButton(onClick = onRetryNpu) { Text("Retry NPU") }
+                            }
+                            if (gpuDisabled) {
+                                TextButton(onClick = onRetryGpu) { Text("Retry GPU") }
+                            }
+                            OutlinedButton(onClick = onChangeModel) {
+                                Text("Other models")
+                            }
+                            Button(onClick = onQuickLoadModel) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Load model")
+                            }
                         }
-                        if (gpuDisabled) {
-                            TextButton(onClick = onRetryGpu) { Text("Retry GPU") }
-                        }
-                        Button(onClick = onChangeModel) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Choose model")
+                    } else {
+                        Text(
+                            text = "Choose built-in Pixel AI (0 GB extra storage) or download a free standalone .litertlm model.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            if (npuDisabled) {
+                                TextButton(onClick = onRetryNpu) { Text("Retry NPU") }
+                            }
+                            if (gpuDisabled) {
+                                TextButton(onClick = onRetryGpu) { Text("Retry GPU") }
+                            }
+                            Button(onClick = onChangeModel) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Choose model")
+                            }
                         }
                     }
                 }
@@ -959,86 +1048,88 @@ private fun ModelPickerSheet(
                 }
             }
 
-            // 1. Built-in Pixel AICore (Gemini Nano 4)
-            Text(
-                text = "Built-in Pixel AI (AICore · 0 GB app storage)",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = "Runs on-device via Google's Android System AICore service. For strictly in-process inference with zero system IPC, use a standalone .litertlm model below.",
-                style = MaterialTheme.typography.labelSmall,
-                color = colorScheme.onSurfaceVariant,
-            )
+            // 1. Built-in Pixel AICore (only shown when AICore is installed or still probing)
+            if (state.aiCoreReadiness.aicoreInstalled || state.aiCoreReadiness.isChecking) {
+                Text(
+                    text = "Built-in Pixel AI (AICore · 0 GB app storage)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "Runs on-device via Google's Android System AICore service. For strictly in-process inference with zero system IPC, use a standalone .litertlm model below.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                )
 
-            for (profile in AiCoreProfile.entries) {
-                val probe = state.aiCoreReadiness.probeFor(profile)
-                val isActive = state.activeModelPath == AiCoreDiagnostics.modelPathFor(profile)
-                Surface(
-                    color = colorScheme.background,
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(
-                        1.dp,
-                        if (isActive) colorScheme.secondary.copy(alpha = 0.7f) else colorScheme.outline.copy(alpha = 0.4f),
-                    ),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                for (profile in AiCoreProfile.entries) {
+                    val probe = state.aiCoreReadiness.probeFor(profile)
+                    val isActive = state.activeModelPath == AiCoreDiagnostics.modelPathFor(profile)
+                    Surface(
+                        color = colorScheme.background,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            if (isActive) colorScheme.secondary.copy(alpha = 0.7f) else colorScheme.outline.copy(alpha = 0.4f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = profile.displayName,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = probe.baseModelName?.let { "$it · ${profile.subtitle}" } ?: profile.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        when {
-                            isActive -> StatusBadge(
-                                text = "Active",
-                                bg = colorScheme.secondaryContainer,
-                                fg = colorScheme.onSecondaryContainer,
-                            )
-                            probe.isAvailable -> Button(
-                                onClick = { onUseAiCoreProfile(profile) },
-                                enabled = !isBusy,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
                             ) {
-                                Text("Use")
+                                Text(
+                                    text = profile.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = probe.baseModelName?.let { "$it · ${profile.subtitle}" } ?: profile.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colorScheme.onSurfaceVariant,
+                                )
                             }
-                            probe.isDownloadable || probe.isDownloading -> FilledTonalButton(
-                                onClick = { onUseAiCoreProfile(profile) },
-                                enabled = !isBusy,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(if (probe.isDownloading) "Syncing…" else "Download")
-                            }
-                            else -> OutlinedButton(
-                                onClick = { onUseAiCoreProfile(profile) },
-                                enabled = !isBusy && state.aiCoreReadiness.aicoreInstalled,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            ) {
-                                Text("Try")
+                            when {
+                                isActive -> StatusBadge(
+                                    text = "Active",
+                                    bg = colorScheme.secondaryContainer,
+                                    fg = colorScheme.onSecondaryContainer,
+                                )
+                                probe.isAvailable -> Button(
+                                    onClick = { onUseAiCoreProfile(profile) },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Use")
+                                }
+                                probe.isDownloadable || probe.isDownloading -> FilledTonalButton(
+                                    onClick = { onUseAiCoreProfile(profile) },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Text(if (probe.isDownloading) "Syncing…" else "Download")
+                                }
+                                else -> OutlinedButton(
+                                    onClick = { onUseAiCoreProfile(profile) },
+                                    enabled = !isBusy && state.aiCoreReadiness.aicoreInstalled,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("Try")
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.35f))
+                HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.35f))
+            }
 
             // 2. Local Standalone .litertlm Models
             Row(
@@ -1153,6 +1244,7 @@ private fun SetupAndStorageSheet(
     onOpenAllFilesSettings: () -> Unit,
     onRemoveFolder: (String) -> Unit,
     onToggleAutoLoad: (Boolean) -> Unit,
+    onReopenGuidedSetup: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colorScheme = MaterialTheme.colorScheme
@@ -1311,6 +1403,17 @@ private fun SetupAndStorageSheet(
                 )
             }
 
+            HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.35f))
+
+            OutlinedButton(
+                onClick = onReopenGuidedSetup,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Open Guided Setup Walkthrough")
+            }
+
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
@@ -1394,11 +1497,10 @@ private fun VaultErrorBanner(
 }
 
 @Composable
-private fun SectionHeaderRow(
-    title: String,
+private fun OfflineKnowledgeHeaderRow(
     countLabel: String,
-    actionLabel: String,
-    onAction: () -> Unit,
+    onGetWikis: () -> Unit,
+    onAddZim: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -1409,7 +1511,7 @@ private fun SectionHeaderRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = title,
+                text = "Offline Knowledge",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -1419,34 +1521,232 @@ private fun SectionHeaderRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
-        TextButton(onClick = onAction) {
-            Icon(
-                imageVector = Icons.Rounded.Add,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onGetWikis,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Download,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Get wikis")
+            }
+            TextButton(
+                onClick = onAddZim,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Add .zim")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmptyKnowledgeCard(
+    isScanning: Boolean,
+    hasAllFilesAccess: Boolean,
+    onBrowseKnowledgeBanks: () -> Unit,
+    onPickZim: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.surface.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = when {
+                    isScanning -> "Looking for offline .zim knowledge banks…"
+                    hasAllFilesAccess ->
+                        "No offline .zim sources found yet. Add Wikipedia, WikiMed, iFixit repair guides, travel guides, coding Q&A, or any .zim file — WikiEdge searches across all of them."
+                    else ->
+                        "Add any .zim file as an offline knowledge bank — download directly in your browser (no Kiwix app needed) or pick an existing .zim file."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
             )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(actionLabel)
+            if (!isScanning) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilledTonalButton(onClick = onBrowseKnowledgeBanks) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Get offline wikis")
+                    }
+                    OutlinedButton(onClick = onPickZim) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Pick .zim file")
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun EmptySectionCard(text: String) {
+private fun ZimImportProgressCard(
+    progress: ImportProgress.Copying,
+    onCancel: () -> Unit,
+) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
-        color = colorScheme.surface.copy(alpha = 0.7f),
+        color = colorScheme.surface,
         shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, colorScheme.primary.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(14.dp),
-        )
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "Copying ${progress.fileName} into WikiEdge…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onCancel,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+            val fraction = progress.fraction
+            if (fraction != null) {
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                )
+            }
+            val copiedText = StorageFilterRules.formatByteSize(progress.bytesCopied)
+            val totalText = if (progress.totalBytes > 0L) {
+                " / ${StorageFilterRules.formatByteSize(progress.totalBytes)}"
+            } else {
+                ""
+            }
+            Text(
+                text = "$copiedText$totalText (copied once into app storage so no extra permission is needed)",
+                style = MaterialTheme.typography.labelSmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+        }
     }
+}
+
+/**
+ * Shown when a user declines All-files access and picks/opens a `.zim` file whose SAF descriptor
+ * Android refuses to re-open. Gives a clean two-path choice: grant All-files (opens in place)
+ * OR copy the `.zim` into WikiEdge app storage (zero extra permissions).
+ */
+@Composable
+fun BlockedZimFallbackDialog(
+    displayName: String,
+    sizeBytes: Long,
+    freeStorageBytes: Long,
+    onGrantAllFiles: () -> Unit,
+    onCopyIntoAppStorage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sizeLabel = if (sizeBytes > 0L) StorageFilterRules.formatByteSize(sizeBytes) else "Unknown size"
+    val freeLabel = if (freeStorageBytes > 0L) StorageFilterRules.formatByteSize(freeStorageBytes) else null
+    val isLarge = sizeBytes > 2L * 1024L * 1024L * 1024L // > 2 GB
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Choose how to open $displayName",
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Android blocks opening .zim files directly through the file picker without All-files access. You have two options:",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = "• Grant All-files access (recommended for large archives): opens \"$displayName\" ($sizeLabel) in place with zero extra disk space.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = buildString {
+                        append("• Copy into WikiEdge storage (no extra permission): copies ")
+                        append(sizeLabel)
+                        append(" into app storage once")
+                        if (freeLabel != null) {
+                            append(" ($freeLabel free)")
+                        }
+                        append(".")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isLarge) {
+                    Text(
+                        text = "Tip: Because this archive is over 2 GB, granting All-files access avoids duplicating it on your phone.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onCopyIntoAppStorage) {
+                Text("Copy into app")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDismiss) {
+                    Text("Cancel")
+                }
+                FilledTonalButton(onClick = onGrantAllFiles) {
+                    Text("Grant all-files")
+                }
+            }
+        },
+    )
 }
 
 @Composable

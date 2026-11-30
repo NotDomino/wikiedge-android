@@ -15,6 +15,7 @@ import com.dom.wikiedge.ui.vault.VaultViewModel
 import com.dom.wikiedge.zim.ToolEvent
 import com.dom.wikiedge.zim.ToolEventListener
 import com.dom.wikiedge.zim.WikiToolSet
+import com.dom.wikiedge.zim.ZimFileImporter
 import com.dom.wikiedge.zim.ZimRepository
 import java.io.File
 import kotlinx.coroutines.channels.BufferOverflow
@@ -60,6 +61,8 @@ class AppContainer(context: Context) {
     )
 
     val modelFileImporter: ModelFileImporter = ModelFileImporter(appContext)
+
+    val zimFileImporter: ZimFileImporter = ZimFileImporter(appContext)
 
     val vaultPreferences: VaultPreferences = VaultPreferences(appContext)
 
@@ -117,6 +120,7 @@ class AppContainer(context: Context) {
                 zimRepository = zimRepository,
                 llmManager = llmManager,
                 modelFileImporter = modelFileImporter,
+                zimFileImporter = zimFileImporter,
                 storageDiscovery = storageDiscovery,
             ) as T
         }

@@ -83,23 +83,20 @@ fun AllFilesAccessSheet(
                 )
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
-                    text = "Let WikiEdge find your library",
+                    text = "Allow automatic download detection",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
             }
             Text(
-                text = "Your Kiwix library (.zim) and the Gemma model (.litertlm) are multi-GB files. " +
-                    "Android only lets an app open files like these where they already are if it has " +
-                    "\"All files access\". Without it, Android refuses to open zims picked through the " +
-                    "folder picker, and the model would have to be copied.",
+                text = "Because WikiEdge has no internet permission, AI models (.litertlm) and offline knowledge banks (.zim) download in your browser. " +
+                    "Granting \"All files access\" lets WikiEdge find new downloads automatically and open multi-GB files in place without copying them twice.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = "• Nothing leaves your phone. WikiEdge has no INTERNET permission at all.\n" +
-                    "• It only reads files: it looks for .zim and .litertlm files in Kiwix, Download, " +
-                    "Documents and USB/SD storage.\n" +
-                    "• You can turn it off any time in Settings > Apps > WikiEdge.",
+                text = "• Nothing leaves your phone. WikiEdge has zero INTERNET permission.\n" +
+                    "• It only reads files in Download, Kiwix, Documents, Models, and USB/SD storage.\n" +
+                    "• If you prefer not to grant this, you can still pick files manually and let WikiEdge copy smaller archives into app storage.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

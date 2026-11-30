@@ -1,8 +1,11 @@
 package com.dom.wikiedge.ui.vault
 
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -29,17 +32,23 @@ import com.dom.wikiedge.storage.ScanUpdate
 import com.dom.wikiedge.storage.StorageDiscovery
 import com.dom.wikiedge.storage.StorageFilterRules
 import com.dom.wikiedge.storage.StorageOrigin
+import com.dom.wikiedge.storage.ZimCatalog
+import com.dom.wikiedge.storage.ZimCatalogShelf
+import com.dom.wikiedge.ui.onboarding.OnboardingAdvisor
 import com.dom.wikiedge.zim.LoadedArchive
 import com.dom.wikiedge.zim.SafAccessBlockedException
+import com.dom.wikiedge.zim.ZimFileImporter
 import com.dom.wikiedge.zim.ZimRepository
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -80,6 +89,17 @@ data class PendingExternalFile(
     val hasExistingModelNameCollision: Boolean = false,
 )
 
+/**
+ * A SAF `.zim` file that Android blocked from opening via `/dev/fd` without All-files access.
+ * Offers the user a clean 1-tap choice: grant All-files access (opens in place) OR copy the
+ * `.zim` into WikiEdge app storage (zero extra permissions).
+ */
+data class PendingBlockedZim(
+    val uriString: String,
+    val displayName: String,
+    val sizeBytes: Long,
+)
+
 data class VaultUiState(
     val modelState: ModelState = ModelState.Idle,
     val metrics: Metrics = Metrics(),
@@ -91,12 +111,16 @@ data class VaultUiState(
     val discoveredZims: List<VaultZimItem> = emptyList(),
     val activeDownloads: List<InProgressDownload> = emptyList(),
     val importProgress: ImportProgress.Copying? = null,
+    val zimImportProgress: ImportProgress.Copying? = null,
     val bannerError: String? = null,
     val snackbarMessage: String? = null,
     val gpuDisabled: Boolean = false,
     val npuDisabled: Boolean = false,
     val catalogModels: List<CatalogModel> = emptyList(),
+    val zimCatalogShelves: List<ZimCatalogShelf> = ZimCatalog.ALL_SHELVES,
     val isTensorG5: Boolean = false,
+    /** Approximate free bytes on external storage for guiding download choices (-1 if unknown). */
+    val freeStorageBytes: Long = -1L,
     /** Live Android System AICore probe results (Gemini Nano 4 E4B / E2B / Stable). */
     val aiCoreReadiness: AiCoreReadinessSnapshot = AiCoreReadinessSnapshot(isChecking = true),
     /** Profile currently focused in the Vault AICore card & Setup Checklist. */
@@ -105,20 +129,41 @@ data class VaultUiState(
     val switchToVaultNonce: Int = 0,
     /** External ACTION_VIEW / ACTION_SEND file waiting for explicit user confirmation. */
     val pendingExternalFile: PendingExternalFile? = null,
+    /** Blocked SAF `.zim` waiting for user choice (grant All-files OR copy into WikiEdge storage). */
+    val pendingBlockedZim: PendingBlockedZim? = null,
     /** Non-null while a scan streams results ("Scanning… 1,234 folders"). */
     val scanProgress: ScanProgress? = null,
-    /** All-files access explainer sheet (auto-shown while not granted, unless snoozed this session). */
+    /** All-files access explainer sheet (auto-shown while not granted, unless snoozed or onboarding is visible). */
     val showPermissionSheet: Boolean = false,
-    /** A SAF zim failed because Android refused the descriptor re-open; All-files access fixes it. */
+    /** A SAF zim failed because Android refused the descriptor re-open; All-files access or local copy fixes it. */
     val safBlocked: Boolean = false,
     /** Persisted flag indicating the user has already completed initial setup at least once. */
     val hasCompletedInitialSetup: Boolean = false,
+    /** Whether the brand-new-user guided setup experience is currently displayed. */
+    val showOnboarding: Boolean = false,
+    /** True after user initiates a browser model download until a new model is detected. */
+    val awaitingModelDownload: Boolean = false,
+    /** True after user opens a knowledge bank shelf until a new `.zim` is detected. */
+    val awaitingZimDownload: Boolean = false,
 ) {
     val activeModelPath: String?
         get() = (modelState as? ModelState.Ready)?.modelPath
 
     val enabledZimCount: Int
         get() = discoveredZims.count { it.isEnabled }
+
+    val isLocalModelActive: Boolean
+        get() {
+            val ready = modelState as? ModelState.Ready ?: return false
+            return !AiCoreDiagnostics.isAiCoreModelPath(ready.modelPath)
+        }
+
+    val activeLocalModelName: String?
+        get() {
+            if (!isLocalModelActive) return null
+            val ready = modelState as? ModelState.Ready ?: return null
+            return File(ready.modelPath).name
+        }
 
     /**
      * Total ready-to-use models across both local `.litertlm` files and built-in Android AICore
@@ -139,6 +184,8 @@ data class VaultUiState(
             hasAllFilesAccess = hasAllFilesAccess,
             enabledZimCount = enabledZimCount,
             hasLocalModelFile = discoveredModels.any { it.supported },
+            isLocalModelActive = isLocalModelActive,
+            activeLocalModelName = activeLocalModelName,
         )
 
     val allSetupChecksPassed: Boolean
@@ -152,7 +199,7 @@ data class VaultUiState(
         get() {
             if (!hasCompletedInitialSetup) return true
             if (!hasAllFilesAccess) return true
-            if (aiCoreReadiness.isChecking) return false
+            if (aiCoreReadiness.isChecking && !isLocalModelActive) return false
             return !allSetupChecksPassed
         }
 }
@@ -162,11 +209,26 @@ class VaultViewModel(
     private val zimRepository: ZimRepository,
     private val llmManager: LlmManager,
     private val modelFileImporter: ModelFileImporter,
+    private val zimFileImporter: ZimFileImporter,
     private val storageDiscovery: StorageDiscovery,
 ) : ViewModel() {
 
     private val preferences = storageDiscovery.preferences
     private val deviceSocModel: String? = runCatching { Build.SOC_MODEL }.getOrNull()
+    private val deviceTotalRamBytes: Long = runCatching {
+        val am = appContext.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(info)
+        info.totalMem.takeIf { it > 0L } ?: -1L
+    }.getOrDefault(-1L)
+
+    private val initialOnboarding = OnboardingAdvisor.shouldShowOnboardingOnLaunch(
+        hasCompletedInitialSetup = preferences.hasCompletedInitialSetup(),
+        hasDismissedOnboarding = preferences.hasDismissedOnboarding(),
+        hasSavedLastModel = preferences.getLastModel() != null,
+        modelState = llmManager.modelState.value,
+        enabledZimCount = preferences.getEnabledZimIds().size,
+    )
 
     private val _uiState = MutableStateFlow(
         VaultUiState(
@@ -176,10 +238,13 @@ class VaultViewModel(
             autoLoadLastModel = preferences.isAutoLoadLastModelEnabled(),
             gpuDisabled = llmManager.isGpuDisabled,
             npuDisabled = llmManager.isNpuDisabled,
-            catalogModels = ModelCatalog.forDevice(deviceSocModel),
+            catalogModels = ModelCatalog.forDevice(deviceSocModel, deviceTotalRamBytes),
             isTensorG5 = ModelCatalog.isTensorG5(deviceSocModel),
-            showPermissionSheet = !storageDiscovery.hasAllFilesAccess() && !storageDiscovery.permissionSheetSnoozed,
+            showPermissionSheet = !storageDiscovery.hasAllFilesAccess() &&
+                !storageDiscovery.permissionSheetSnoozed &&
+                !initialOnboarding,
             hasCompletedInitialSetup = preferences.hasCompletedInitialSetup() || preferences.getLastModel() != null,
+            showOnboarding = initialOnboarding,
         )
     )
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -190,9 +255,14 @@ class VaultViewModel(
 
     private var scanJob: Job? = null
     private var modelLoadJob: Job? = null
+    private var zimImportJob: Job? = null
     private var aiCoreProbeJob: Job? = null
+    private var downloadWatcherJob: Job? = null
     private var startupCompleted: Boolean = false
-    private var awaitingBrowserDownload: Boolean = false
+    private var awaitingModelDownload: Boolean = false
+    private var awaitingZimDownload: Boolean = false
+    private var modelIdsBeforeDownload: Set<String> = emptySet()
+    private var zimIdsBeforeDownload: Set<String> = emptySet()
     private var scanGeneration: Int = 0
 
     /** One archive open at a time (a 13 GB zim must not compete with another open). */
@@ -243,6 +313,7 @@ class VaultViewModel(
 
         viewModelScope.launch {
             refreshPermissionState()
+            refreshFreeStorageSpace()
 
             // 1. Show the cached library instantly (no disk walk, no archive opened).
             val cached = withContext(Dispatchers.IO) { runCatching { preferences.loadScanCache() }.getOrNull() }
@@ -304,22 +375,42 @@ class VaultViewModel(
         }
     }
 
+    fun onAppPaused() {
+        downloadWatcherJob?.cancel()
+        downloadWatcherJob = null
+    }
+
     /**
      * Called from the Activity's ON_RESUME (app start and every return, e.g. from Settings or browser).
-     * When All-files access has just been granted: the sheet disappears, discovery re-runs and
-     * enabled zims reopen by direct path — no buttons to hunt for.
-     * When returning from a browser download (or while waiting for a model), runs a fast priority-root
-     * rescan so finished files in Download/ appear immediately.
+     * When All-files access has just been granted: the sheet disappears, discovery re-runs, any
+     * blocked SAF ZIM opens immediately by direct path, and enabled zims reopen in place.
+     * When returning from a browser download (or while waiting for a model/ZIM), runs a fast
+     * priority-root rescan so finished files in Download/ appear and auto-activate immediately.
      */
     fun onAppResumed() {
+        refreshFreeStorageSpace()
         val previous = _uiState.value.hasAllFilesAccess
         val current = refreshPermissionState()
         if (current && !previous) {
+            val blocked = _uiState.value.pendingBlockedZim
             _uiState.update {
                 it.copy(
                     safBlocked = false,
+                    pendingBlockedZim = null,
                     snackbarMessage = "All-files access granted — finding your library…",
                 )
+            }
+            if (blocked != null) {
+                viewModelScope.launch {
+                    val uri = runCatching { Uri.parse(blocked.uriString) }.getOrNull()
+                    if (uri != null) {
+                        onManualZimsPicked(
+                            uris = listOf(uri),
+                            displayNameOverrides = mapOf(uri to blocked.displayName),
+                            isExternalIntent = true,
+                        )
+                    }
+                }
             }
             rescan(autoRestoreEnabledZims = true)
         } else if (!current && previous) {
@@ -327,15 +418,61 @@ class VaultViewModel(
             rescan(autoRestoreEnabledZims = true)
         } else {
             val state = _uiState.value
-            val shouldFastRescan = awaitingBrowserDownload ||
+            val shouldFastRescan = awaitingModelDownload ||
+                awaitingZimDownload ||
                 state.activeDownloads.isNotEmpty() ||
-                state.discoveredModels.none { it.supported }
+                state.discoveredModels.none { it.supported } ||
+                state.discoveredZims.isEmpty()
             if (shouldFastRescan && scanJob?.isActive != true) {
                 rescan(autoRestoreEnabledZims = false, includeSweep = false)
             }
         }
         // Always re-probe AICore on resume so changes in Developer Options / Play Store reflect immediately.
         refreshAiCoreReadiness()
+        ensureDownloadWatcherIfNeeded()
+    }
+
+    private fun refreshFreeStorageSpace() {
+        viewModelScope.launch {
+            val freeBytes = withContext(Dispatchers.IO) {
+                runCatching {
+                    val dir = appContext.getExternalFilesDir(null)
+                        ?: Environment.getExternalStorageDirectory()
+                    StatFs(dir.absolutePath).availableBytes
+                }.getOrDefault(-1L)
+            }
+            _uiState.update { it.copy(freeStorageBytes = freeBytes) }
+        }
+    }
+
+    private fun ensureDownloadWatcherIfNeeded() {
+        val state = _uiState.value
+        val needsWatcher = state.hasAllFilesAccess && (
+            awaitingModelDownload ||
+                awaitingZimDownload ||
+                state.activeDownloads.isNotEmpty()
+            )
+        if (!needsWatcher) {
+            downloadWatcherJob?.cancel()
+            downloadWatcherJob = null
+            return
+        }
+        if (downloadWatcherJob?.isActive == true) return
+        downloadWatcherJob = viewModelScope.launch {
+            while (isActive) {
+                delay(DOWNLOAD_WATCH_INTERVAL_MS)
+                val current = _uiState.value
+                val stillNeeds = current.hasAllFilesAccess && (
+                    awaitingModelDownload ||
+                        awaitingZimDownload ||
+                        current.activeDownloads.isNotEmpty()
+                    )
+                if (!stillNeeds) break
+                if (scanJob?.isActive != true) {
+                    rescan(autoRestoreEnabledZims = false, includeSweep = false)
+                }
+            }
+        }
     }
 
     fun refreshAiCoreReadiness() {
@@ -378,7 +515,13 @@ class VaultViewModel(
                         isFilePath = false,
                         displayName = profile.displayName,
                     )
-                    _uiState.update { it.copy(snackbarMessage = "Ready: ${profile.displayName}") }
+                    awaitingModelDownload = false
+                    _uiState.update {
+                        it.copy(
+                            awaitingModelDownload = false,
+                            snackbarMessage = "Ready: ${profile.displayName}",
+                        )
+                    }
                 }
                 refreshAiCoreReadiness()
             } catch (ce: CancellationException) {
@@ -392,10 +535,63 @@ class VaultViewModel(
     }
 
     fun onBrowserDownloadStarted(model: CatalogModel) {
-        awaitingBrowserDownload = true
+        modelIdsBeforeDownload = _uiState.value.discoveredModels
+            .filter { it.supported }
+            .map { it.id }
+            .toSet()
+        awaitingModelDownload = true
         _uiState.update {
             it.copy(
-                snackbarMessage = "Download started in browser — switch back to WikiEdge when done.",
+                awaitingModelDownload = true,
+                snackbarMessage = "Downloading ${model.name} in browser — switch back when done and WikiEdge will load it automatically.",
+            )
+        }
+        ensureDownloadWatcherIfNeeded()
+    }
+
+    fun onZimCatalogBrowseStarted(shelfTitle: String) {
+        zimIdsBeforeDownload = lastScannedZims.map { it.id }.toSet()
+        awaitingZimDownload = true
+        _uiState.update {
+            it.copy(
+                awaitingZimDownload = true,
+                snackbarMessage = "Opened $shelfTitle in browser — tap Download on any .zim and switch back to WikiEdge.",
+            )
+        }
+        ensureDownloadWatcherIfNeeded()
+    }
+
+    fun completeOnboarding() {
+        preferences.markOnboardingDismissed()
+        if (_uiState.value.modelState is ModelState.Ready && _uiState.value.enabledZimCount > 0) {
+            preferences.markInitialSetupCompleted()
+        }
+        storageDiscovery.permissionSheetSnoozed = true
+        _uiState.update {
+            it.copy(
+                showOnboarding = false,
+                showPermissionSheet = false,
+                hasCompletedInitialSetup = preferences.hasCompletedInitialSetup() || it.hasCompletedInitialSetup,
+            )
+        }
+    }
+
+    fun skipOnboarding() {
+        preferences.markOnboardingDismissed()
+        storageDiscovery.permissionSheetSnoozed = true
+        _uiState.update {
+            it.copy(
+                showOnboarding = false,
+                showPermissionSheet = false,
+            )
+        }
+    }
+
+    fun reopenOnboarding() {
+        _uiState.update {
+            it.copy(
+                showOnboarding = true,
+                showPermissionSheet = false,
             )
         }
     }
@@ -408,7 +604,12 @@ class VaultViewModel(
      * user's approval.
      */
     fun onIncomingExternalFile(uri: Uri) {
-        _uiState.update { it.copy(switchToVaultNonce = it.switchToVaultNonce + 1) }
+        _uiState.update {
+            it.copy(
+                showOnboarding = false,
+                switchToVaultNonce = it.switchToVaultNonce + 1,
+            )
+        }
         viewModelScope.launch {
             val metadata = withContext(Dispatchers.IO) { queryExternalMetadata(uri) }
             val displayName = metadata.first
@@ -627,7 +828,7 @@ class VaultViewModel(
         _uiState.update {
             it.copy(
                 hasAllFilesAccess = granted,
-                showPermissionSheet = !granted && !storageDiscovery.permissionSheetSnoozed,
+                showPermissionSheet = !granted && !storageDiscovery.permissionSheetSnoozed && !it.showOnboarding,
                 safBlocked = it.safBlocked && !granted,
             )
         }
@@ -711,7 +912,21 @@ class VaultViewModel(
                     preferences.setZimEnabled(id, false)
                     val ex = result.exceptionOrNull()
                     if (isSafBlocked(ex)) {
-                        _uiState.update { it.copy(safBlocked = true) }
+                        val meta = withContext(Dispatchers.IO) { queryExternalMetadata(uri) }
+                        val resolvedName = displayNameOverrides[uri]?.takeIf { it.isNotBlank() }
+                            ?: meta.first
+                            ?: uri.lastPathSegment?.substringAfterLast('/')
+                            ?: ZimFileImporter.DEFAULT_ZIM_FILENAME
+                        _uiState.update {
+                            it.copy(
+                                safBlocked = true,
+                                pendingBlockedZim = PendingBlockedZim(
+                                    uriString = uriString,
+                                    displayName = resolvedName,
+                                    sizeBytes = meta.second,
+                                ),
+                            )
+                        }
                     } else {
                         errors.add(ex?.message ?: "Could not open selected ZIM file.")
                     }
@@ -894,8 +1109,85 @@ class VaultViewModel(
 
     fun createAllFilesAccessIntent() = storageDiscovery.createAllFilesAccessIntent()
 
+    fun dismissPendingBlockedZim() {
+        _uiState.update { it.copy(pendingBlockedZim = null) }
+    }
+
+    fun cancelZimImport() {
+        zimImportJob?.cancel()
+        _uiState.update {
+            it.copy(
+                zimImportProgress = null,
+                snackbarMessage = "Archive copy cancelled.",
+            )
+        }
+    }
+
+    /**
+     * Copies a SAF-blocked `.zim` archive into WikiEdge's app-specific storage (`getExternalFilesDir("zim")`)
+     * so `libkiwix` can open it directly without requiring All-files access.
+     */
+    fun importPendingBlockedZim() {
+        val pending = _uiState.value.pendingBlockedZim ?: return
+        _uiState.update { it.copy(pendingBlockedZim = null, bannerError = null) }
+        val uri = runCatching { Uri.parse(pending.uriString) }.getOrNull() ?: return
+
+        zimImportJob?.cancel()
+        zimImportJob = viewModelScope.launch {
+            try {
+                var importedFile: File? = null
+                var skippedCopy = false
+                zimFileImporter.importZim(
+                    uri = uri,
+                    displayNameOverride = pending.displayName,
+                ).collect { progress ->
+                    when (progress) {
+                        is ImportProgress.Copying -> {
+                            _uiState.update { it.copy(zimImportProgress = progress) }
+                        }
+                        is ImportProgress.Completed -> {
+                            importedFile = progress.file
+                            skippedCopy = progress.skipped
+                            _uiState.update { it.copy(zimImportProgress = null) }
+                        }
+                        is ImportProgress.Failed -> {
+                            _uiState.update {
+                                it.copy(
+                                    zimImportProgress = null,
+                                    bannerError = progress.message,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val file = importedFile ?: return@launch
+                openExternalDirectZim(file.absolutePath, file.name)
+                if (!skippedCopy) {
+                    _uiState.update {
+                        it.copy(
+                            safBlocked = false,
+                            snackbarMessage = "Copied & enabled ${file.name} in WikiEdge storage.",
+                        )
+                    }
+                }
+                refreshFreeStorageSpace()
+            } catch (ce: CancellationException) {
+                _uiState.update { it.copy(zimImportProgress = null) }
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        zimImportProgress = null,
+                        bannerError = "Failed to copy ZIM file: ${t.message ?: t.javaClass.simpleName}",
+                    )
+                }
+            }
+        }
+    }
+
     fun dismissSafBlocked() {
-        _uiState.update { it.copy(safBlocked = false) }
+        _uiState.update { it.copy(safBlocked = false, pendingBlockedZim = null) }
     }
 
     fun createAllFilesAccessFallbackIntent() = storageDiscovery.createAllFilesAccessFallbackIntent()
@@ -970,9 +1262,32 @@ class VaultViewModel(
 
     private fun applyScanResult(result: LibraryScanResult, progress: ScanProgress?, final: Boolean) {
         lastScannedZims = result.zims
-        if (result.models.any { it.supported }) {
-            awaitingBrowserDownload = false
+
+        // Auto-load newly finished model download if the user initiated a browser download
+        // and no model is currently loaded or loading.
+        var autoLoadModelCandidate: DiscoveredModel? = null
+        if (awaitingModelDownload) {
+            val newSupported = result.models.firstOrNull {
+                it.supported && it.id !in modelIdsBeforeDownload
+            }
+            if (newSupported != null) {
+                awaitingModelDownload = false
+                if (llmManager.modelState.value is ModelState.Idle && modelLoadJob?.isActive != true) {
+                    autoLoadModelCandidate = newSupported
+                }
+            }
         }
+
+        // Auto-enable newly finished ZIM download when the user browsed from our knowledge catalog.
+        var autoEnableZimCandidates: List<DiscoveredZim> = emptyList()
+        if (awaitingZimDownload) {
+            val newZims = result.zims.filter { it.id !in zimIdsBeforeDownload }
+            if (newZims.isNotEmpty()) {
+                awaitingZimDownload = false
+                autoEnableZimCandidates = newZims
+            }
+        }
+
         _uiState.update { current ->
             current.copy(
                 isScanning = !final,
@@ -980,10 +1295,52 @@ class VaultViewModel(
                 grantedFolders = result.grantedFolders,
                 discoveredModels = result.models,
                 activeDownloads = result.activeDownloads,
+                awaitingModelDownload = awaitingModelDownload,
+                awaitingZimDownload = awaitingZimDownload,
                 bannerError = if (final) result.warnings.firstOrNull() ?: current.bannerError else current.bannerError,
             )
         }
         publishZimItems()
+
+        if (autoLoadModelCandidate != null) {
+            _uiState.update {
+                it.copy(snackbarMessage = "Found ${autoLoadModelCandidate.name} — loading automatically…")
+            }
+            loadModel(autoLoadModelCandidate)
+        }
+
+        if (autoEnableZimCandidates.isNotEmpty()) {
+            viewModelScope.launch {
+                var enabledCount = 0
+                var firstLabel: String? = null
+                for (zim in autoEnableZimCandidates) {
+                    preferences.setZimEnabled(zim.id, true, zim.name, zim.sizeBytes)
+                    val err = openOrSwap(zim)
+                    if (err == null) {
+                        enabledCount++
+                        if (firstLabel == null) firstLabel = zim.name
+                    } else {
+                        preferences.setZimEnabled(zim.id, false, zim.name, zim.sizeBytes)
+                    }
+                }
+                publishZimItems()
+                if (enabledCount > 0) {
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = if (enabledCount == 1) {
+                                "Found & enabled $firstLabel."
+                            } else {
+                                "Found & enabled $enabledCount offline knowledge banks."
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (final) {
+            ensureDownloadWatcherIfNeeded()
+        }
     }
 
     private fun launchRestore(discovered: List<DiscoveredZim>) {
@@ -1038,7 +1395,21 @@ class VaultViewModel(
         }
         val ex = result.exceptionOrNull()
         if (isSafBlocked(ex)) {
-            _uiState.update { it.copy(safBlocked = true) }
+            val blocked = if (!zim.isFilePath) {
+                PendingBlockedZim(
+                    uriString = zim.uriOrPath,
+                    displayName = zim.name,
+                    sizeBytes = zim.sizeBytes,
+                )
+            } else {
+                null
+            }
+            _uiState.update {
+                it.copy(
+                    safBlocked = true,
+                    pendingBlockedZim = blocked ?: it.pendingBlockedZim,
+                )
+            }
             SAF_BLOCKED
         } else {
             ex?.message ?: "Failed to open '${zim.name}'."
@@ -1094,8 +1465,18 @@ class VaultViewModel(
                     isFilePath = true,
                     displayName = displayName,
                 )
-                _uiState.update {
-                    it.copy(snackbarMessage = "Loaded $displayName.")
+                awaitingModelDownload = false
+                _uiState.update { current ->
+                    val next = current.copy(
+                        awaitingModelDownload = false,
+                        snackbarMessage = "Loaded $displayName.",
+                    )
+                    if (next.allSetupChecksPassed) {
+                        preferences.markInitialSetupCompleted()
+                        next.copy(hasCompletedInitialSetup = true)
+                    } else {
+                        next
+                    }
                 }
             }
         } catch (ce: CancellationException) {
@@ -1281,5 +1662,6 @@ class VaultViewModel(
 
     private companion object {
         const val SAF_BLOCKED = "__saf_blocked__"
+        const val DOWNLOAD_WATCH_INTERVAL_MS = 3_000L
     }
 }
