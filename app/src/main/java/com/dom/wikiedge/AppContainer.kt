@@ -14,6 +14,7 @@ import com.dom.wikiedge.storage.VaultPreferences
 import com.dom.wikiedge.ui.chat.ChatViewModel
 import com.dom.wikiedge.ui.history.HistoryViewModel
 import com.dom.wikiedge.ui.vault.VaultViewModel
+import com.dom.wikiedge.update.AppUpdateManager
 import com.dom.wikiedge.zim.ToolEvent
 import com.dom.wikiedge.zim.ToolEventListener
 import com.dom.wikiedge.zim.WikiToolSet
@@ -89,6 +90,8 @@ class AppContainer(context: Context) {
         storageFile = File(appContext.filesDir, ChatHistoryRepository.DEFAULT_FILE_NAME),
     )
 
+    val appUpdateManager: AppUpdateManager = AppUpdateManager(appContext)
+
     val chatViewModelFactory: ViewModelProvider.Factory = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -130,6 +133,7 @@ class AppContainer(context: Context) {
                 modelFileImporter = modelFileImporter,
                 zimFileImporter = zimFileImporter,
                 storageDiscovery = storageDiscovery,
+                appUpdateManager = appUpdateManager,
             ) as T
         }
     }

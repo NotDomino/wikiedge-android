@@ -89,12 +89,12 @@ fun AllFilesAccessSheet(
                 )
             }
             Text(
-                text = "Because WikiEdge has no internet permission, AI models (.litertlm) and offline knowledge banks (.zim) download in your browser. " +
+                text = "AI models (.litertlm) and offline knowledge banks (.zim) download directly in your browser. " +
                     "Granting \"All files access\" lets WikiEdge find new downloads automatically and open multi-GB files in place without copying them twice.",
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                text = "• Nothing leaves your phone. WikiEdge has zero INTERNET permission.\n" +
+                text = "• Your chats and libraries never leave your phone. WikiEdge stays offline unless you manually check for app updates.\n" +
                     "• It only reads files in Download, Kiwix, Documents, Models, and USB/SD storage.\n" +
                     "• If you prefer not to grant this, you can still pick files manually and let WikiEdge copy smaller archives into app storage.",
                 style = MaterialTheme.typography.bodyMedium,

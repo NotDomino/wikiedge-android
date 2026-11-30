@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -107,6 +108,9 @@ import com.dom.wikiedge.storage.IncomingFileKind
 import com.dom.wikiedge.storage.ScanProgress
 import com.dom.wikiedge.storage.StorageFilterRules
 import com.dom.wikiedge.ui.openAllFilesAccessSettings
+import com.dom.wikiedge.update.AppReleaseInfo
+import com.dom.wikiedge.update.AppUpdateState
+import com.dom.wikiedge.update.UpdateReleaseParser
 import java.io.File
 import java.util.Locale
 
@@ -130,6 +134,18 @@ fun VaultScreen(
         if (!msg.isNullOrBlank()) {
             onShowSnackbar(msg)
             viewModel.clearSnackbar()
+        }
+    }
+
+    LaunchedEffect(state.pendingUpdateIntent) {
+        val pending = state.pendingUpdateIntent ?: return@LaunchedEffect
+        viewModel.consumePendingUpdateIntent()
+        try {
+            context.startActivity(viewModel.createUpdateIntent(pending))
+        } catch (t: Throwable) {
+            viewModel.reportUiError(
+                "Could not launch Android installer: ${t.message ?: t.javaClass.simpleName}",
+            )
         }
     }
 
@@ -378,6 +394,30 @@ fun VaultScreen(
                     hasAllFilesAccess = state.hasAllFilesAccess,
                     grantedFoldersCount = state.grantedFolders.size,
                     onClick = { showSetupAndStorageSheet = true },
+                )
+            }
+
+            // 6. Manual-only GitHub Releases update checker (offline until user taps)
+            item(key = "app_updates_card") {
+                AppUpdatesCard(
+                    currentVersion = state.currentAppVersion,
+                    updateState = state.appUpdateState,
+                    onCheckForUpdates = { viewModel.checkForAppUpdate() },
+                    onDownloadAndInstall = { release -> viewModel.downloadAndInstallUpdate(release) },
+                    onCancelDownload = { viewModel.cancelUpdateDownload() },
+                    onInstallDownloaded = { viewModel.installDownloadedUpdate() },
+                    onOpenReleasePage = { url ->
+                        try {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                    .addCategory(Intent.CATEGORY_BROWSABLE),
+                            )
+                        } catch (t: Throwable) {
+                            viewModel.reportUiError(
+                                "No browser available to open GitHub Releases: ${t.message ?: t.javaClass.simpleName}",
+                            )
+                        }
+                    },
                 )
             }
 
@@ -1072,6 +1112,269 @@ private fun TuckedSetupAndStorageRow(
                 tint = colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(20.dp),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AppUpdatesCard(
+    currentVersion: String,
+    updateState: AppUpdateState,
+    onCheckForUpdates: () -> Unit,
+    onDownloadAndInstall: (AppReleaseInfo) -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onOpenReleasePage: (String) -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isHighlighted = updateState is AppUpdateState.Available ||
+        updateState is AppUpdateState.Downloading ||
+        updateState is AppUpdateState.ReadyToInstall
+
+    Surface(
+        color = colorScheme.surface.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            1.dp,
+            if (isHighlighted) colorScheme.primary.copy(alpha = 0.55f) else colorScheme.outline.copy(alpha = 0.35f),
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                val (icon, tint) = when (updateState) {
+                    is AppUpdateState.UpToDate -> Icons.Rounded.CheckCircle to colorScheme.secondary
+                    is AppUpdateState.Error -> Icons.Rounded.ErrorOutline to colorScheme.error
+                    is AppUpdateState.Available,
+                    is AppUpdateState.Downloading,
+                    is AppUpdateState.ReadyToInstall -> Icons.Rounded.SystemUpdate to colorScheme.primary
+                    AppUpdateState.Idle,
+                    AppUpdateState.Checking -> Icons.Rounded.SystemUpdate to colorScheme.onSurfaceVariant
+                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    val titleText = when (updateState) {
+                        is AppUpdateState.Available -> "Update available · ${updateState.release.tagName}"
+                        is AppUpdateState.Downloading -> "Downloading ${updateState.release.tagName}…"
+                        is AppUpdateState.ReadyToInstall -> "Ready to install · ${updateState.release.tagName}"
+                        else -> "App Updates"
+                    }
+                    val subtitleText = when (updateState) {
+                        AppUpdateState.Idle -> "v$currentVersion · Offline until you check"
+                        AppUpdateState.Checking -> "Checking GitHub Releases…"
+                        is AppUpdateState.UpToDate -> "v$currentVersion · Up to date"
+                        is AppUpdateState.Available -> buildString {
+                            append("Installed v$currentVersion")
+                            val size = updateState.release.apkAsset?.sizeBytes ?: -1L
+                            if (size > 0L) {
+                                append(" · ")
+                                append(StorageFilterRules.formatByteSize(size))
+                            }
+                        }
+                        is AppUpdateState.Downloading -> {
+                            val got = StorageFilterRules.formatByteSize(updateState.bytesDownloaded)
+                            if (updateState.totalBytes > 0L) {
+                                "$got / ${StorageFilterRules.formatByteSize(updateState.totalBytes)}"
+                            } else {
+                                got
+                            }
+                        }
+                        is AppUpdateState.ReadyToInstall -> if (updateState.sha256Verified) {
+                            "SHA-256 verified · Tap Install to update"
+                        } else {
+                            "Downloaded · Tap Install to update"
+                        }
+                        is AppUpdateState.Error -> "v$currentVersion · Check failed"
+                    }
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                when (updateState) {
+                    AppUpdateState.Idle -> {
+                        FilledTonalButton(
+                            onClick = onCheckForUpdates,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text("Check for updates", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    AppUpdateState.Checking -> {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                        )
+                    }
+                    is AppUpdateState.UpToDate -> {
+                        TextButton(
+                            onClick = onCheckForUpdates,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Check again", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    is AppUpdateState.Downloading -> {
+                        TextButton(
+                            onClick = onCancelDownload,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Cancel", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    is AppUpdateState.Error -> {
+                        TextButton(
+                            onClick = onCheckForUpdates,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Text("Retry", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    is AppUpdateState.Available,
+                    is AppUpdateState.ReadyToInstall -> {
+                        // Primary actions rendered cleanly below.
+                    }
+                }
+            }
+
+            when (updateState) {
+                is AppUpdateState.Available -> {
+                    if (updateState.release.shortNotes.isNotBlank()) {
+                        Text(
+                            text = updateState.release.shortNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (updateState.release.apkAsset != null) {
+                            Button(onClick = { onDownloadAndInstall(updateState.release) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Download & install")
+                            }
+                        }
+                        OutlinedButton(onClick = { onOpenReleasePage(updateState.release.htmlUrl) }) {
+                            Text("View on GitHub")
+                        }
+                    }
+                }
+                is AppUpdateState.Downloading -> {
+                    val fraction = updateState.fraction
+                    if (fraction != null) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                        )
+                    }
+                    Text(
+                        text = if (updateState.release.apkAsset?.sha256Hex != null) {
+                            "Verifying SHA-256 digest automatically when download finishes."
+                        } else {
+                            "Android will verify the app signing key before installing."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colorScheme.onSurfaceVariant,
+                    )
+                }
+                is AppUpdateState.ReadyToInstall -> {
+                    if (updateState.awaitingInstallPermission) {
+                        Text(
+                            text = "Allow \"Install unknown apps\" for WikiEdge in Settings, then return here to finish installing.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colorScheme.tertiary,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(onClick = onInstallDownloaded) {
+                            Icon(
+                                imageVector = Icons.Rounded.SystemUpdate,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Install ${updateState.release.tagName}")
+                        }
+                        OutlinedButton(onClick = { onOpenReleasePage(updateState.release.htmlUrl) }) {
+                            Text("View on GitHub")
+                        }
+                    }
+                }
+                is AppUpdateState.Error -> {
+                    Text(
+                        text = updateState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colorScheme.error,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val failedRelease = updateState.release
+                        if (failedRelease?.apkAsset != null) {
+                            FilledTonalButton(onClick = { onDownloadAndInstall(failedRelease) }) {
+                                Text("Retry download")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onOpenReleasePage(
+                                    failedRelease?.htmlUrl ?: UpdateReleaseParser.RELEASES_PAGE_URL,
+                                )
+                            },
+                        ) {
+                            Text("Open Releases")
+                        }
+                    }
+                }
+                AppUpdateState.Idle,
+                AppUpdateState.Checking,
+                is AppUpdateState.UpToDate -> Unit
+            }
         }
     }
 }

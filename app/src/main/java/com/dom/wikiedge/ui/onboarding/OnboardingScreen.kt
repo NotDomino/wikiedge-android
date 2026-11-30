@@ -374,7 +374,7 @@ private fun WelcomeStepContent(
         )
 
         Text(
-            text = "WikiEdge runs completely on your phone with zero internet permission. Plug in any offline .zim knowledge bank — Wikipedia, medical guides, repair manuals, travel guides, or coding Q&A — and ask questions anywhere, even in airplane mode.",
+            text = "WikiEdge runs completely on your phone with zero background network activity. Plug in any offline .zim knowledge bank — Wikipedia, medical guides, repair manuals, travel guides, or coding Q&A — and ask questions anywhere, even in airplane mode.",
             style = MaterialTheme.typography.bodyMedium,
             color = colorScheme.onSurfaceVariant,
         )
@@ -383,12 +383,8 @@ private fun WelcomeStepContent(
 
         FeatureHighlightCard(
             icon = Icons.Rounded.CloudOff,
-            title = "Zero Internet Permission",
-            body = if (hasAiCore) {
-                "Your chats never leave your phone. One-time downloads happen in your phone's browser (or built-in Pixel AI)."
-            } else {
-                "Your chats never leave your phone. One-time model and wiki downloads happen in your phone's browser."
-            },
+            title = "Offline by Default",
+            body = "Your chats never leave your phone, with zero background traffic. Network access is only used if you manually tap Check for updates.",
         )
         FeatureHighlightCard(
             icon = Icons.Rounded.Memory,
@@ -453,7 +449,7 @@ private fun StorageStepContent(
         )
 
         Text(
-            text = "Because WikiEdge has zero internet permission, models and offline wikis download through your phone's browser into your Download folder.",
+            text = "Models and offline wikis download straight through your phone's browser into your Download folder.",
             style = MaterialTheme.typography.bodyMedium,
             color = colorScheme.onSurfaceVariant,
         )

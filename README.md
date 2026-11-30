@@ -4,14 +4,14 @@
 
 Cloud AIs need an internet connection, track what you ask, and still make things up. Offline wikis are huge and slow to dig through when you just need an answer. WikiEdge puts both together on your phone: ask a question in airplane mode, and it searches your local encyclopedias, compares sources, gives a concise answer, and lets you tap any citation to read the original article right inside the app.
 
-WikiEdge has **zero `INTERNET` permission**. Android itself prevents the app from sending or receiving network traffic.
+WikiEdge is **offline by default with zero background traffic** — all AI inference and wiki search run locally on your device. Network access is only used if you manually tap **Check for updates** in Vault to query GitHub Releases.
 
 ---
 
 ## Who It's For
 
 - **Off-grid, travel, and emergencies:** Hiking, camping, flights, or power outages — carry medical references, survival guides, and world knowledge in your pocket with no signal required.
-- **Privacy-first Android & GrapheneOS users:** Everything runs locally on your phone with zero internet permission. Google/Pixel AI integration is never initialized at startup and stays completely dormant on GrapheneOS or any non-Google device.
+- **Privacy-first Android & GrapheneOS users:** Everything runs locally on your phone with zero background network calls. Google/Pixel AI integration is never initialized at startup and stays completely dormant on GrapheneOS or any non-Google device.
 - **Tinkerers, students, and curious minds:** Plug in Wikipedia, iFixit repair manuals, travel guides, coding Q&A, or books and explore them conversationally.
 
 ---
@@ -45,7 +45,7 @@ Open **Get wikis** inside Onboarding or Vault to grab any pack in your browser �
 
 ## Privacy & Security
 
-- **No internet access:** `INTERNET` and `ACCESS_NETWORK_STATE` permissions are explicitly stripped from [AndroidManifest.xml](app/src/main/AndroidManifest.xml).
+- **Offline by default (manual-only update check):** WikiEdge never makes automatic or background network requests. `INTERNET` and `REQUEST_INSTALL_PACKAGES` are used solely when you manually tap **Check for updates** in Vault to query GitHub Releases (HTTPS-only, strict GitHub host allowlist, SHA-256 verified before install). All transitive Google `datatransport` background services and `MlKitInitProvider` remain explicitly stripped in [AndroidManifest.xml](app/src/main/AndroidManifest.xml).
 - **No cloud backups:** `android:allowBackup="false"` paired with [data_extraction_rules.xml](app/src/main/res/xml/data_extraction_rules.xml) keeps your chat history and preferences strictly on your device.
 - **No WebView or JavaScript:** Offline articles are parsed into plain text via Jsoup and rendered natively in Jetpack Compose, eliminating browser/XSS attack surfaces.
 - **Prompt-injection scrubbing:** Hidden HTML/CSS elements are stripped before article text ever enters the model context.
@@ -81,7 +81,7 @@ Release signing reads `keystore.properties` **outside** the repository (lookup o
 |---|---|
 | LiteRT-LM | `com.google.ai.edge.litertlm:litertlm-android:0.20.0` |
 | Google Tensor NPU Runtime | `com.google.ai.edge.litert:litert-npu-runtime-google-tensor:2.4.0` |
-| ML Kit GenAI Prompt (lazy-initialized only if AICore is installed) | `com.google.mlkit:genai-prompt:1.0.0-beta5` (`MlKitInitProvider`, `INTERNET`, `datatransport` stripped) |
+| ML Kit GenAI Prompt (lazy-initialized only if AICore is installed) | `com.google.mlkit:genai-prompt:1.0.0-beta5` (`MlKitInitProvider` & `datatransport` stripped) |
 | libkiwix / libzim | `org.kiwix:libkiwix:2.7.0` (libzim 9.8.2) |
 | Jsoup | `org.jsoup:jsoup:1.24.1` |
 | Kotlin / Compose | Kotlin `2.4.21` / Compose BOM `2026.06.01` (Material 3) |

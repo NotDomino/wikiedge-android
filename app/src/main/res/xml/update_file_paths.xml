@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Exposes ONLY downloaded update APKs in cacheDir/updates/ to the system package installer. -->
+    <cache-path
+        name="updates"
+        path="updates/" />
+</paths>

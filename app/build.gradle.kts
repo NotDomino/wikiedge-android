@@ -28,8 +28,8 @@ android {
         applicationId = "com.dom.wikiedge"
         minSdk = 31
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.2"
+        versionCode = 12
+        versionName = "0.6.3"
 
         ndk {
             abiFilters += listOf("arm64-v8a") // Pixel 10 Pro only; keeps the APK small
@@ -66,6 +66,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {
@@ -127,8 +128,9 @@ tasks.withType<Test>().configureEach {
 
 // Drop Play AI-pack downloader & WorkManager pulled transitively by litert-api.
 // Note: play-services-basement/tasks (com.google.android.gms) are kept for ML Kit GenAI Prompt
-// IPC with on-device Android System AICore (Gemini Nano 4 E4B/E2B); INTERNET is still stripped
-// in AndroidManifest.xml so WikiEdge itself makes zero network requests.
+// IPC with on-device Android System AICore (Gemini Nano 4 E4B/E2B); datatransport background
+// services and MlKitInitProvider remain stripped in AndroidManifest.xml so zero background
+// network requests ever occur — INTERNET is used solely when the user taps "Check for updates".
 configurations.configureEach {
     exclude(group = "com.google.android.play")
     exclude(group = "androidx.work")

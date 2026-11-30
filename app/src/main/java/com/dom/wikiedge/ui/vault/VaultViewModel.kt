@@ -2,6 +2,7 @@ package com.dom.wikiedge.ui.vault
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -9,6 +10,7 @@ import android.os.StatFs
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.dom.wikiedge.BuildConfig
 import com.dom.wikiedge.llm.AiCoreDiagnostics
 import com.dom.wikiedge.llm.AiCoreProfile
 import com.dom.wikiedge.llm.AiCoreReadinessSnapshot
@@ -36,6 +38,9 @@ import com.dom.wikiedge.storage.StorageOrigin
 import com.dom.wikiedge.storage.ZimCatalog
 import com.dom.wikiedge.storage.ZimCatalogShelf
 import com.dom.wikiedge.ui.onboarding.OnboardingAdvisor
+import com.dom.wikiedge.update.AppReleaseInfo
+import com.dom.wikiedge.update.AppUpdateManager
+import com.dom.wikiedge.update.AppUpdateState
 import com.dom.wikiedge.zim.LoadedArchive
 import com.dom.wikiedge.zim.SafAccessBlockedException
 import com.dom.wikiedge.zim.ZimFileImporter
@@ -101,6 +106,15 @@ data class PendingBlockedZim(
     val sizeBytes: Long,
 )
 
+/**
+ * One-shot Activity intent queued by [VaultViewModel] for launching either the Android
+ * "Install unknown apps" settings page or the system package installer for a verified update APK.
+ */
+sealed interface PendingUpdateIntent {
+    data object RequestInstallPermission : PendingUpdateIntent
+    data class InstallApk(val apkFilePath: String) : PendingUpdateIntent
+}
+
 data class VaultUiState(
     val modelState: ModelState = ModelState.Idle,
     val metrics: Metrics = Metrics(),
@@ -150,6 +164,12 @@ data class VaultUiState(
     val assistantPersonality: AssistantPersonality = AssistantPersonality.FRIENDLY,
     /** Optional short user style preference appended to the system prompt. */
     val assistantCustomNote: String = "",
+    /** Currently installed WikiEdge version string (from BuildConfig). */
+    val currentAppVersion: String = BuildConfig.VERSION_NAME,
+    /** Strictly user-initiated GitHub Releases update status (always Idle until user taps Check). */
+    val appUpdateState: AppUpdateState = AppUpdateState.Idle,
+    /** One-shot Activity intent to launch install permission settings or the APK installer. */
+    val pendingUpdateIntent: PendingUpdateIntent? = null,
 ) {
     val activeModelPath: String?
         get() = (modelState as? ModelState.Ready)?.modelPath
@@ -216,6 +236,7 @@ class VaultViewModel(
     private val modelFileImporter: ModelFileImporter,
     private val zimFileImporter: ZimFileImporter,
     private val storageDiscovery: StorageDiscovery,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     private val preferences = storageDiscovery.preferences
@@ -252,6 +273,7 @@ class VaultViewModel(
             showOnboarding = initialOnboarding,
             assistantPersonality = AssistantPersonality.fromId(preferences.getAssistantPersonalityId()),
             assistantCustomNote = preferences.getAssistantCustomNote(),
+            currentAppVersion = appUpdateManager.currentVersionName,
         )
     )
     val uiState: StateFlow<VaultUiState> = _uiState.asStateFlow()
@@ -265,6 +287,8 @@ class VaultViewModel(
     private var zimImportJob: Job? = null
     private var aiCoreProbeJob: Job? = null
     private var downloadWatcherJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
     private var startupCompleted: Boolean = false
     private var awaitingModelDownload: Boolean = false
     private var awaitingZimDownload: Boolean = false
@@ -321,6 +345,7 @@ class VaultViewModel(
         viewModelScope.launch {
             refreshPermissionState()
             refreshFreeStorageSpace()
+            launch { appUpdateManager.cleanupStaleDownloads() }
 
             // 1. Show the cached library instantly (no disk walk, no archive opened).
             val cached = withContext(Dispatchers.IO) { runCatching { preferences.loadScanCache() }.getOrNull() }
@@ -437,6 +462,28 @@ class VaultViewModel(
         // Always re-probe AICore on resume so changes in Developer Options / Play Store reflect immediately.
         refreshAiCoreReadiness()
         ensureDownloadWatcherIfNeeded()
+
+        // If the user just granted "Install unknown apps" after downloading a verified update APK,
+        // automatically resume the system installer prompt on return.
+        val updateState = _uiState.value.appUpdateState
+        if (updateState is AppUpdateState.ReadyToInstall &&
+            updateState.awaitingInstallPermission &&
+            appUpdateManager.canRequestPackageInstalls()
+        ) {
+            val apkFile = File(updateState.apkFilePath)
+            if (apkFile.exists()) {
+                _uiState.update {
+                    it.copy(
+                        appUpdateState = updateState.copy(awaitingInstallPermission = false),
+                        pendingUpdateIntent = PendingUpdateIntent.InstallApk(updateState.apkFilePath),
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(appUpdateState = AppUpdateState.Available(updateState.release))
+                }
+            }
+        }
     }
 
     private fun refreshFreeStorageSpace() {
@@ -1685,6 +1732,158 @@ class VaultViewModel(
         }
 
         _uiState.update { it.copy(discoveredZims = items) }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────────────────────────
+    // Manual GitHub Releases Update Check & Verified APK Download (offline until user taps)
+    // ─────────────────────────────────────────────────────────────────────────────────────────────
+
+    fun checkForAppUpdate() {
+        val current = _uiState.value.appUpdateState
+        if (current is AppUpdateState.Checking || current is AppUpdateState.Downloading) return
+        updateCheckJob?.cancel()
+        updateCheckJob = viewModelScope.launch {
+            _uiState.update { it.copy(appUpdateState = AppUpdateState.Checking) }
+            when (val result = appUpdateManager.checkLatestRelease()) {
+                is AppUpdateManager.CheckResult.UpToDate -> {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateState.UpToDate(result.latestTag),
+                            snackbarMessage = "WikiEdge v${appUpdateManager.currentVersionName} is up to date",
+                        )
+                    }
+                }
+                is AppUpdateManager.CheckResult.UpdateAvailable -> {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateState.Available(result.release),
+                            snackbarMessage = "Update available: ${result.release.tagName}",
+                        )
+                    }
+                }
+                is AppUpdateManager.CheckResult.Failure -> {
+                    _uiState.update {
+                        it.copy(appUpdateState = AppUpdateState.Error(result.message))
+                    }
+                }
+            }
+        }
+    }
+
+    fun downloadAndInstallUpdate(release: AppReleaseInfo) {
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            val total = release.apkAsset?.sizeBytes ?: -1L
+            _uiState.update {
+                it.copy(
+                    appUpdateState = AppUpdateState.Downloading(
+                        release = release,
+                        bytesDownloaded = 0L,
+                        totalBytes = total,
+                    ),
+                )
+            }
+            when (
+                val result = appUpdateManager.downloadReleaseApk(release) { downloaded, expected ->
+                    _uiState.update { current ->
+                        if (current.appUpdateState is AppUpdateState.Downloading) {
+                            current.copy(
+                                appUpdateState = AppUpdateState.Downloading(
+                                    release = release,
+                                    bytesDownloaded = downloaded,
+                                    totalBytes = expected,
+                                ),
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            ) {
+                is AppUpdateManager.DownloadResult.Success -> {
+                    queueApkInstall(
+                        release = release,
+                        apkFilePath = result.apkFile.absolutePath,
+                        sha256Verified = result.sha256Verified,
+                    )
+                }
+                is AppUpdateManager.DownloadResult.Failure -> {
+                    _uiState.update {
+                        it.copy(
+                            appUpdateState = AppUpdateState.Error(
+                                message = result.message,
+                                release = release,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        val current = _uiState.value.appUpdateState
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        if (current is AppUpdateState.Downloading) {
+            _uiState.update {
+                it.copy(
+                    appUpdateState = AppUpdateState.Available(current.release),
+                    snackbarMessage = "Update download cancelled",
+                )
+            }
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val ready = _uiState.value.appUpdateState as? AppUpdateState.ReadyToInstall ?: return
+        val file = File(ready.apkFilePath)
+        if (!file.exists()) {
+            downloadAndInstallUpdate(ready.release)
+            return
+        }
+        queueApkInstall(
+            release = ready.release,
+            apkFilePath = ready.apkFilePath,
+            sha256Verified = ready.sha256Verified,
+        )
+    }
+
+    fun consumePendingUpdateIntent() {
+        _uiState.update { it.copy(pendingUpdateIntent = null) }
+    }
+
+    fun createUpdateIntent(pending: PendingUpdateIntent): Intent = when (pending) {
+        PendingUpdateIntent.RequestInstallPermission -> appUpdateManager.createInstallPermissionIntent()
+        is PendingUpdateIntent.InstallApk -> appUpdateManager.createInstallApkIntent(File(pending.apkFilePath))
+    }
+
+    private fun queueApkInstall(
+        release: AppReleaseInfo,
+        apkFilePath: String,
+        sha256Verified: Boolean,
+    ) {
+        val canInstall = appUpdateManager.canRequestPackageInstalls()
+        _uiState.update {
+            it.copy(
+                appUpdateState = AppUpdateState.ReadyToInstall(
+                    release = release,
+                    apkFilePath = apkFilePath,
+                    sha256Verified = sha256Verified,
+                    awaitingInstallPermission = !canInstall,
+                ),
+                pendingUpdateIntent = if (canInstall) {
+                    PendingUpdateIntent.InstallApk(apkFilePath)
+                } else {
+                    PendingUpdateIntent.RequestInstallPermission
+                },
+                snackbarMessage = if (!canInstall) {
+                    "Enable \"Allow from this source\" to install ${release.tagName}"
+                } else {
+                    null
+                },
+            )
+        }
     }
 
     private companion object {
