@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left open-book page -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M52,46C46,43 39,42 33,43C31.3,43.3 30,44.7 30,46.4L30,66.6C30,68.3 31.3,69.6 33,69.8C39,70.4 46,71.8 52,75L52,46Z" />
+    <!-- Right open-book page -->
+    <path
+        android:fillColor="#7DD3FC"
+        android:pathData="M56,46C62,43 69,42 75,43C76.7,43.3 78,44.7 78,46.4L78,66.6C78,68.3 76.7,69.6 75,69.8C69,70.4 62,71.8 56,75L56,46Z" />
+    <!-- Subtle page lines -->
+    <path
+        android:pathData="M36,52C40,51.6 44,52.2 48,53.6"
+        android:strokeColor="#0E1116"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:pathData="M36,59C40,58.6 44,59.2 48,60.6"
+        android:strokeColor="#0E1116"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:pathData="M72,52C68,51.6 64,52.2 60,53.6"
+        android:strokeColor="#0E1116"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:pathData="M72,59C68,58.6 64,59.2 60,60.6"
+        android:strokeColor="#0E1116"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <!-- Edge AI spark above the spine -->
+    <path
+        android:fillColor="#A7F3D0"
+        android:pathData="M54,24Q54,34 64,34Q54,34 54,44Q54,34 44,34Q54,34 54,24Z" />
+</vector>

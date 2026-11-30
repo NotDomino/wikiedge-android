@@ -1,0 +1,40 @@
+# Gradle
+.gradle/
+build/
+**/build/
+
+# Android / local environment
+local.properties
+captures/
+.cxx/
+.externalNativeBuild/
+
+# Kotlin
+.kotlin/
+
+# IDE
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# Keystores & signing
+*.jks
+*.keystore
+keystore.properties
+
+# Eval / Python artifacts
+scripts/__pycache__/
+scripts/last_eval_report.md
+
+# Local agent / dev notes (keep out of public repo)
+AGENTS.md
+NOTES.md
+SPEC.md
+
+# OS / Misc
+.DS_Store
+Thumbs.db
+*.log
+*.hprof
+releases/
