@@ -364,8 +364,8 @@ fun VaultScreen(
             // 4. Assistant Personality selector (injected into system prompt)
             item(key = "personality_row") {
                 AssistantPersonalityRow(
-                    personalityName = state.assistantPersonality.displayName,
-                    hasCustomNote = state.assistantCustomNote.isNotBlank(),
+                    personality = state.assistantPersonality,
+                    customNote = state.assistantCustomNote,
                     onClick = { showPersonalitySheet = true },
                 )
             }
@@ -954,11 +954,16 @@ private fun InlineSetupChecklistCard(
 
 @Composable
 private fun AssistantPersonalityRow(
-    personalityName: String,
-    hasCustomNote: Boolean,
+    personality: com.dom.wikiedge.llm.AssistantPersonality,
+    customNote: String,
     onClick: () -> Unit,
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val subtitle = if (personality == com.dom.wikiedge.llm.AssistantPersonality.CUSTOM && customNote.isNotBlank()) {
+        "Custom · $customNote"
+    } else {
+        personality.displayName
+    }
     Surface(
         color = colorScheme.surface.copy(alpha = 0.75f),
         shape = RoundedCornerShape(12.dp),
@@ -987,7 +992,7 @@ private fun AssistantPersonalityRow(
                     fontWeight = FontWeight.Medium,
                 )
                 Text(
-                    text = if (hasCustomNote) "$personalityName · Custom note" else personalityName,
+                    text = subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = colorScheme.onSurfaceVariant,
                     maxLines = 1,

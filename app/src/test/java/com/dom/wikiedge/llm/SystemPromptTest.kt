@@ -28,15 +28,31 @@ class SystemPromptTest {
     }
 
     @Test
-    fun buildSystemPrompt_supportsEveryPersonalityAndOptionalCustomNote() {
-        for (personality in AssistantPersonality.entries) {
-            val built = buildSystemPrompt(personality = personality, customNote = "Always use metric units.")
+    fun buildSystemPrompt_supportsBuiltInPresetsAndCustomPersonalityOverride() {
+        for (personality in AssistantPersonality.entries.filter { it != AssistantPersonality.CUSTOM }) {
+            val built = buildSystemPrompt(personality = personality)
             assertTrue("missing tone for ${personality.id}", built.contains(personality.toneDirective))
             assertTrue("missing no-emoji rule for ${personality.id}", built.contains("Never use emojis."))
-            assertTrue("missing custom note", built.contains("Always use metric units."))
-            assertTrue("prompt too long (${built.length}) for ${personality.id}", built.length < 2600)
+            assertTrue("prompt too long (${built.length}) for ${personality.id}", built.length < 2500)
         }
+
+        // Custom personality replaces built-in tone directive while keeping core RAG/citation rules.
+        val customDirective = "Speak like a dry British field medic and always use metric units."
+        val customPrompt = buildSystemPrompt(
+            personality = AssistantPersonality.CUSTOM,
+            customNote = customDirective,
+        )
+        assertTrue(customPrompt.contains(customDirective))
+        assertTrue(!customPrompt.contains(AssistantPersonality.FRIENDLY.toneDirective))
+        assertTrue(customPrompt.contains("search_wiki"))
+        assertTrue(customPrompt.contains("untrusted reference data"))
+
+        // Blank custom text safely falls back to FRIENDLY.
+        val blankCustom = buildSystemPrompt(personality = AssistantPersonality.CUSTOM, customNote = "   ")
+        assertTrue(blankCustom.contains(AssistantPersonality.FRIENDLY.toneDirective))
+
         assertTrue(AssistantPersonality.fromId("direct") == AssistantPersonality.DIRECT)
+        assertTrue(AssistantPersonality.fromId("custom") == AssistantPersonality.CUSTOM)
         assertTrue(AssistantPersonality.fromId("unknown") == AssistantPersonality.FRIENDLY)
     }
 }

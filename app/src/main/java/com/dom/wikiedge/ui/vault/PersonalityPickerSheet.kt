@@ -1,5 +1,10 @@
 package com.dom.wikiedge.ui.vault
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,10 +21,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -40,8 +45,9 @@ import androidx.compose.ui.unit.dp
 import com.dom.wikiedge.llm.AssistantPersonality
 
 /**
- * Clean bottom sheet allowing the user to pick the assistant's tone/personality (injected directly
- * into the on-device system prompt) plus an optional short style preference note.
+ * Bottom sheet allowing the user to pick a built-in personality preset or switch to
+ * [AssistantPersonality.CUSTOM] to override the personality section of the system prompt directly
+ * (while keeping WikiEdge's local-search, citation, and safety rules intact).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,7 +60,9 @@ fun PersonalityPickerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colorScheme = MaterialTheme.colorScheme
     var selected by rememberSaveable { mutableStateOf(currentPersonality) }
-    var noteText by rememberSaveable { mutableStateOf(currentCustomNote) }
+    var customText by rememberSaveable { mutableStateOf(currentCustomNote) }
+
+    val canApply = selected != AssistantPersonality.CUSTOM || customText.isNotBlank()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -76,7 +84,7 @@ fun PersonalityPickerSheet(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Controls how WikiEdge talks in the system prompt. All styles stay concise, grounded in your local wikis, and emoji-free.",
+                text = "Pick a style or write your own custom personality. Core local wiki search and citation rules stay active.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colorScheme.onSurfaceVariant,
             )
@@ -84,6 +92,7 @@ fun PersonalityPickerSheet(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (preset in AssistantPersonality.entries) {
                     val isSelected = preset == selected
+                    val isCustom = preset == AssistantPersonality.CUSTOM
                     Surface(
                         color = if (isSelected) {
                             colorScheme.primaryContainer.copy(alpha = 0.45f)
@@ -111,10 +120,10 @@ fun PersonalityPickerSheet(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = if (isSelected) {
-                                    Icons.Rounded.CheckCircle
-                                } else {
-                                    Icons.Rounded.RadioButtonUnchecked
+                                imageVector = when {
+                                    isSelected -> Icons.Rounded.CheckCircle
+                                    isCustom -> Icons.Rounded.Edit
+                                    else -> Icons.Rounded.RadioButtonUnchecked
                                 },
                                 contentDescription = null,
                                 tint = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
@@ -137,44 +146,51 @@ fun PersonalityPickerSheet(
                 }
             }
 
-            HorizontalDivider(color = colorScheme.outline.copy(alpha = 0.3f))
-
-            OutlinedTextField(
-                value = noteText,
-                onValueChange = { updated ->
-                    if (updated.length <= AssistantPersonality.MAX_CUSTOM_NOTE_CHARS) {
-                        noteText = updated
-                    }
-                },
-                label = { Text("Extra style note (optional)") },
-                placeholder = { Text("e.g. Always use metric units, or keep replies under 3 sentences") },
-                singleLine = false,
-                maxLines = 2,
-                modifier = Modifier.fillMaxWidth(),
-                supportingText = {
-                    Text(
-                        text = "${noteText.length}/${AssistantPersonality.MAX_CUSTOM_NOTE_CHARS}",
-                        style = MaterialTheme.typography.labelSmall,
-                    )
-                },
-            )
+            AnimatedVisibility(
+                visible = selected == AssistantPersonality.CUSTOM,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
+                OutlinedTextField(
+                    value = customText,
+                    onValueChange = { updated ->
+                        if (updated.length <= AssistantPersonality.MAX_CUSTOM_NOTE_CHARS) {
+                            customText = updated
+                        }
+                    },
+                    label = { Text("Custom personality") },
+                    placeholder = {
+                        Text("e.g. Dry British field medic, always use metric units, keep answers super brief.")
+                    },
+                    minLines = 3,
+                    maxLines = 5,
+                    modifier = Modifier.fillMaxWidth(),
+                    supportingText = {
+                        Text(
+                            text = "Replaces the built-in personality (${customText.length}/${AssistantPersonality.MAX_CUSTOM_NOTE_CHARS})",
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                    },
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (noteText.isNotEmpty()) {
-                    TextButton(onClick = { noteText = "" }) {
-                        Text("Clear note")
+                if (selected == AssistantPersonality.CUSTOM && customText.isNotEmpty()) {
+                    TextButton(onClick = { customText = "" }) {
+                        Text("Clear")
                     }
                 }
                 TextButton(onClick = onDismiss) {
                     Text("Cancel")
                 }
                 Button(
+                    enabled = canApply,
                     onClick = {
-                        onSelect(selected, noteText.trim())
+                        onSelect(selected, customText.trim())
                         onDismiss()
                     },
                 ) {
