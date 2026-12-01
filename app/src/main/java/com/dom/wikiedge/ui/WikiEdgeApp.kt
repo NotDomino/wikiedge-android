@@ -18,6 +18,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -70,11 +71,18 @@ fun WikiEdgeApp(
     }
 
     // App start and every return (e.g. from Settings or browser): re-check permissions & downloads.
+    var isAppResumed by remember { mutableStateOf(true) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> vaultViewModel.onAppResumed()
-                Lifecycle.Event.ON_PAUSE -> vaultViewModel.onAppPaused()
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppResumed = true
+                    vaultViewModel.onAppResumed()
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isAppResumed = false
+                    vaultViewModel.onAppPaused()
+                }
                 else -> Unit
             }
         }
@@ -134,9 +142,6 @@ fun WikiEdgeApp(
                                 chatViewModel.openSession(sessionId)
                                 scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
                             },
-                            onBackToChat = {
-                                scope.launch { pagerState.animateScrollToPage(PAGE_CHAT) }
-                            },
                             onShowSnackbar = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                             },
@@ -154,6 +159,12 @@ fun WikiEdgeApp(
                                 scope.launch { pagerState.animateScrollToPage(PAGE_VAULT) }
                             },
                             vaultNeedsAttention = vaultNeedsAttention,
+                            backgroundStyle = vaultState.chatBackgroundStyle,
+                            pageOffsetProvider = {
+                                (pagerState.currentPage - PAGE_CHAT) + pagerState.currentPageOffsetFraction
+                            },
+                            isChatPageActive = isAppResumed &&
+                                (pagerState.currentPage == PAGE_CHAT || pagerState.targetPage == PAGE_CHAT),
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

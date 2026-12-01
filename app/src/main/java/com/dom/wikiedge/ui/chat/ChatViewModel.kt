@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.dom.wikiedge.history.ChatHistoryRepository
 import com.dom.wikiedge.history.ChatSessionRecord
+import com.dom.wikiedge.history.ChatSummaryGenerator
 import com.dom.wikiedge.history.PromptSuggestionEngine
 import com.dom.wikiedge.llm.ChatChunk
 import com.dom.wikiedge.llm.LlmManager
@@ -41,6 +42,7 @@ data class ChatMessage(
 
 data class ChatUiState(
     val messages: List<ChatMessage> = emptyList(),
+    val chatTitle: String? = null,
     val isGenerating: Boolean = false,
     val modelState: ModelState = ModelState.Idle,
     val metrics: Metrics = Metrics(),
@@ -79,6 +81,7 @@ class ChatViewModel(
     private var articleReaderJob: Job? = null
     private var activeAssistantMessageId: String? = null
     private var currentSessionId: String = UUID.randomUUID().toString()
+    private var currentCustomTitle: String? = null
     private var sessionSavedOnce: Boolean = false
     private var needsRestoredContextPreamble: Boolean = false
 
@@ -89,15 +92,26 @@ class ChatViewModel(
                     val existing = snap.sessions.firstOrNull { it.id == currentSessionId }
                     if (existing == null) {
                         currentSessionId = UUID.randomUUID().toString()
+                        currentCustomTitle = null
                         sessionSavedOnce = false
                         needsRestoredContextPreamble = false
-                        _uiState.update { it.copy(messages = emptyList(), errorBanner = null) }
+                        _uiState.update { it.copy(messages = emptyList(), chatTitle = null, errorBanner = null) }
                         resetLlmConversationAsync()
-                    } else if (existing.messages.size != _uiState.value.messages.size) {
-                        // Sync in-memory messages if History merged another session into this open thread.
-                        needsRestoredContextPreamble = true
+                    } else if (existing.messages.size != _uiState.value.messages.size ||
+                        existing.customTitle != currentCustomTitle
+                    ) {
+                        // Sync in-memory messages & title if History merged or renamed this open thread.
+                        if (existing.messages.size != _uiState.value.messages.size) {
+                            needsRestoredContextPreamble = true
+                        }
+                        currentCustomTitle = existing.customTitle
+                        val syncedMessages = existing.messages.map { m -> m.toChatMessage() }
+                        val syncedTitle = ChatSummaryGenerator.extractShortTitle(existing.messages, existing.customTitle)
                         _uiState.update {
-                            it.copy(messages = existing.messages.map { m -> m.toChatMessage() })
+                            it.copy(
+                                messages = syncedMessages,
+                                chatTitle = syncedTitle,
+                            )
                         }
                     }
                 }
@@ -190,8 +204,10 @@ class ChatViewModel(
         activeAssistantMessageId = assistantMessage.id
 
         _uiState.update { current ->
+            val updatedMessages = current.messages + userMessage + assistantMessage
             current.copy(
-                messages = current.messages + userMessage + assistantMessage,
+                messages = updatedMessages,
+                chatTitle = ChatSummaryGenerator.extractShortTitleFromChat(updatedMessages, currentCustomTitle),
                 isGenerating = true,
                 errorBanner = null,
             )
@@ -264,12 +280,14 @@ class ChatViewModel(
         stopGeneration()
         activeAssistantMessageId = null
         currentSessionId = record.id
+        currentCustomTitle = record.customTitle
         sessionSavedOnce = true
         needsRestoredContextPreamble = true
 
         _uiState.update {
             it.copy(
                 messages = record.messages.map { m -> m.toChatMessage() },
+                chatTitle = ChatSummaryGenerator.extractShortTitle(record.messages, record.customTitle),
                 isGenerating = false,
                 errorBanner = null,
             )
@@ -290,11 +308,13 @@ class ChatViewModel(
         stopGeneration()
         activeAssistantMessageId = null
         currentSessionId = UUID.randomUUID().toString()
+        currentCustomTitle = null
         sessionSavedOnce = false
         needsRestoredContextPreamble = false
         _uiState.update {
             it.copy(
                 messages = emptyList(),
+                chatTitle = null,
                 isGenerating = false,
                 errorBanner = null,
             )
@@ -388,7 +408,15 @@ class ChatViewModel(
                     msg
                 }
             }
-            current.copy(messages = updatedMessages)
+            val refinedTitle = if (event.toolName == "get_article_outline" || event.toolName == "read_article_section") {
+                ChatSummaryGenerator.extractShortTitleFromChat(updatedMessages, currentCustomTitle)
+            } else {
+                current.chatTitle
+            }
+            current.copy(
+                messages = updatedMessages,
+                chatTitle = refinedTitle,
+            )
         }
     }
 
@@ -428,6 +456,7 @@ class ChatViewModel(
             snapshotToPersist = updated
             current.copy(
                 messages = updated,
+                chatTitle = ChatSummaryGenerator.extractShortTitleFromChat(updated, currentCustomTitle),
                 isGenerating = false,
                 errorBanner = errorText ?: current.errorBanner,
             )

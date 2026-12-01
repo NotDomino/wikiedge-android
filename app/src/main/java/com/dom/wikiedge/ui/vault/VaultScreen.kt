@@ -101,6 +101,7 @@ import com.dom.wikiedge.llm.Metrics
 import com.dom.wikiedge.llm.ModelState
 import com.dom.wikiedge.llm.SetupChecklistItem
 import com.dom.wikiedge.storage.CatalogModel
+import com.dom.wikiedge.storage.ChatBackgroundStyle
 import com.dom.wikiedge.storage.DiscoveredModel
 import com.dom.wikiedge.storage.GrantedFolder
 import com.dom.wikiedge.storage.InProgressDownload
@@ -128,6 +129,7 @@ fun VaultScreen(
     var showZimCatalogSheet by rememberSaveable { mutableStateOf(false) }
     var showSetupAndStorageSheet by rememberSaveable { mutableStateOf(false) }
     var showPersonalitySheet by rememberSaveable { mutableStateOf(false) }
+    var showChatBackgroundSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
@@ -386,6 +388,14 @@ fun VaultScreen(
                 )
             }
 
+            // 4b. Chat Background ambient animation selector
+            item(key = "chat_background_row") {
+                ChatBackgroundRow(
+                    currentStyle = state.chatBackgroundStyle,
+                    onClick = { showChatBackgroundSheet = true },
+                )
+            }
+
             // 5. Tucked-away compact Setup & Storage entry point
             item(key = "setup_storage_row") {
                 TuckedSetupAndStorageRow(
@@ -488,6 +498,18 @@ fun VaultScreen(
                 viewModel.setAssistantPersonality(personality, customNote)
             },
             onDismiss = { showPersonalitySheet = false },
+        )
+    }
+
+    // Chat Background Picker Sheet
+    if (showChatBackgroundSheet) {
+        ChatBackgroundPickerSheet(
+            currentStyle = state.chatBackgroundStyle,
+            onSelect = { style ->
+                viewModel.setChatBackgroundStyle(style)
+                showChatBackgroundSheet = false
+            },
+            onDismiss = { showChatBackgroundSheet = false },
         )
     }
 
@@ -2735,6 +2757,140 @@ private fun ChecklistItemRow(
                     fontWeight = FontWeight.SemiBold,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ChatBackgroundRow(
+    currentStyle: ChatBackgroundStyle,
+    onClick: () -> Unit,
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.surface.copy(alpha = 0.75f),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, colorScheme.outline.copy(alpha = 0.35f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = null,
+                tint = colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Chat Background",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    text = currentStyle.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = "Choose chat background",
+                tint = colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatBackgroundPickerSheet(
+    currentStyle: ChatBackgroundStyle,
+    onSelect: (ChatBackgroundStyle) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colorScheme = MaterialTheme.colorScheme
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Chat Background",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+            Text(
+                text = "Choose the ambient background animation behind your main chat screen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colorScheme.onSurfaceVariant,
+            )
+            for (style in ChatBackgroundStyle.entries) {
+                val isSelected = style == currentStyle
+                Surface(
+                    onClick = { onSelect(style) },
+                    color = if (isSelected) colorScheme.primaryContainer.copy(alpha = 0.35f) else colorScheme.background,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        width = if (isSelected) 1.25.dp else 1.dp,
+                        color = if (isSelected) colorScheme.primary else colorScheme.outline.copy(alpha = 0.4f),
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = style.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isSelected) colorScheme.primary else colorScheme.onSurface,
+                            )
+                            Text(
+                                text = style.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = colorScheme.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(18.dp))
         }
     }
 }

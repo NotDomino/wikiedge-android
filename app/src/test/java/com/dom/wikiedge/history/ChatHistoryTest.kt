@@ -285,4 +285,100 @@ class ChatHistoryTest {
         assertTrue(empty.folders.isEmpty())
         assertTrue(empty.sessions.isEmpty())
     }
+
+    @Test
+    fun extractShortTitle_distillsPromptsCitationsAndCustomTitlesToOneToThreeWords() {
+        // Empty chat -> null (shows "WikiEdge")
+        assertNull(ChatSummaryGenerator.extractShortTitle(emptyList()))
+
+        // Prompt-only extraction (before assistant finishes)
+        val romanPrompt = listOf(
+            SavedChatMessage(
+                id = "u1",
+                role = MessageRole.USER,
+                text = "Why does ancient Roman marine concrete get stronger in saltwater while modern concrete crumbles?",
+                timestampMs = 1_000L,
+            ),
+        )
+        assertEquals("Roman Marine Concrete", ChatSummaryGenerator.extractShortTitle(romanPrompt))
+
+        val shrimpPrompt = listOf(
+            SavedChatMessage(
+                id = "u2",
+                role = MessageRole.USER,
+                text = "How does a pistol shrimp snap its claw to create a cavitation bubble?",
+                timestampMs = 1_000L,
+            ),
+        )
+        assertEquals("Pistol Shrimp", ChatSummaryGenerator.extractShortTitle(shrimpPrompt))
+
+        // Upgrades to grounded wiki article title when cited
+        val grounded = listOf(
+            SavedChatMessage(
+                id = "u3",
+                role = MessageRole.USER,
+                text = "Why can rewarming a severely hypothermic person's arms too fast cause cardiac arrest?",
+                timestampMs = 1_000L,
+            ),
+            SavedChatMessage(
+                id = "a3",
+                role = MessageRole.ASSISTANT,
+                text = "Peripheral vasodilation can trigger afterdrop [WikiMed: Hypothermia (medicine)].",
+                timestampMs = 2_000L,
+            ),
+        )
+        assertEquals("Hypothermia", ChatSummaryGenerator.extractShortTitle(grounded))
+
+        // Preserves acronyms & respects customTitle override
+        val cprPrompt = listOf(
+            SavedChatMessage(
+                id = "u4",
+                role = MessageRole.USER,
+                text = "What is CPR compression depth?",
+                timestampMs = 1_000L,
+            ),
+        )
+        assertEquals("CPR Compression Depth", ChatSummaryGenerator.extractShortTitle(cprPrompt))
+        assertEquals("My Custom Title", ChatSummaryGenerator.extractShortTitle(grounded, customTitle = "My Custom Title"))
+    }
+
+    @Test
+    fun formatCompactTimestamp_neverDuplicatesBucketDateContext() {
+        val zone = ZoneId.of("UTC")
+        val now = LocalDateTime.of(2026, 11, 30, 18, 30).atZone(zone).toInstant().toEpochMilli()
+        val todayEarlier = LocalDateTime.of(2026, 11, 30, 14, 15).atZone(zone).toInstant().toEpochMilli()
+        val yesterday = LocalDateTime.of(2026, 11, 29, 9, 5).atZone(zone).toInstant().toEpochMilli()
+        val thisWeek = LocalDateTime.of(2026, 11, 26, 12, 0).atZone(zone).toInstant().toEpochMilli()
+        val earlierSameYear = LocalDateTime.of(2026, 10, 14, 12, 0).atZone(zone).toInstant().toEpochMilli()
+
+        assertEquals("2:15 PM", ChatSummaryGenerator.formatCompactTimestamp(todayEarlier, nowMs = now, zoneId = zone))
+        assertEquals("9:05 AM", ChatSummaryGenerator.formatCompactTimestamp(yesterday, nowMs = now, zoneId = zone))
+        assertEquals("Thu", ChatSummaryGenerator.formatCompactTimestamp(thisWeek, nowMs = now, zoneId = zone))
+        assertEquals("Oct 14", ChatSummaryGenerator.formatCompactTimestamp(earlierSameYear, nowMs = now, zoneId = zone))
+    }
+
+    @Test
+    fun formatCompactPreview_omitsBoilerplateAndDates() {
+        val record = ChatSessionRecord(
+            id = "s1",
+            createdAtMs = 1_000L,
+            updatedAtMs = 2_000L,
+            summary = ChatSessionSummary(
+                headline = "Hypothermia · Rewarming",
+                mainTopic = "Hypothermia",
+                subtopics = listOf("Rewarming", "Frostbite", "Afterdrop"),
+                sourcesUsed = listOf("WikiMed: Hypothermia", "Wikipedia: Frostbite"),
+                turnCount = 2,
+            ),
+            messages = emptyList(),
+        )
+
+        val previewNoFolder = ChatSummaryGenerator.formatCompactPreview(record)
+        assertEquals("Rewarming, Frostbite · 2 sources", previewNoFolder)
+        assertFalse(previewNoFolder.contains("Today"))
+        assertFalse(previewNoFolder.contains("generally asked"))
+
+        val previewWithFolder = ChatSummaryGenerator.formatCompactPreview(record, folderName = "Medical")
+        assertEquals("Medical · Rewarming, Frostbite · 2 sources", previewWithFolder)
+    }
 }

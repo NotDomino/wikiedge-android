@@ -187,6 +187,15 @@ class VaultPreferences(context: Context) {
         }.apply()
     }
 
+    fun getChatBackgroundStyle(): ChatBackgroundStyle =
+        ChatBackgroundStyle.fromId(prefs.getString(KEY_CHAT_BACKGROUND_STYLE, null))
+
+    fun setChatBackgroundStyle(style: ChatBackgroundStyle) {
+        prefs.edit()
+            .putString(KEY_CHAT_BACKGROUND_STYLE, style.id)
+            .apply()
+    }
+
     /** Last scan result (JSON, see [ScanCache]); read on a background thread. */
     fun loadScanCache(): ScanCache.Snapshot? = ScanCache.decode(prefs.getString(KEY_SCAN_CACHE, null))
 
@@ -224,6 +233,7 @@ class VaultPreferences(context: Context) {
         private const val KEY_SUGGESTION_ITEMS = "ai_suggestion_items"
         private const val KEY_ASSISTANT_PERSONALITY = "assistant_personality"
         private const val KEY_ASSISTANT_CUSTOM_NOTE = "assistant_custom_note"
+        private const val KEY_CHAT_BACKGROUND_STYLE = "chat_background_style"
         private const val KEY_SCAN_CACHE = "scan_cache_v1"
 
         fun zimSignature(name: String, sizeBytes: Long): String? {

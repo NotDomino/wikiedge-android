@@ -23,6 +23,7 @@ import com.dom.wikiedge.llm.ModelFileImporter
 import com.dom.wikiedge.llm.ModelState
 import com.dom.wikiedge.llm.SetupChecklistItem
 import com.dom.wikiedge.storage.CatalogModel
+import com.dom.wikiedge.storage.ChatBackgroundStyle
 import com.dom.wikiedge.storage.DiscoveredModel
 import com.dom.wikiedge.storage.DiscoveredZim
 import com.dom.wikiedge.storage.GrantedFolder
@@ -164,6 +165,8 @@ data class VaultUiState(
     val assistantPersonality: AssistantPersonality = AssistantPersonality.FRIENDLY,
     /** Optional short user style preference appended to the system prompt. */
     val assistantCustomNote: String = "",
+    /** Selected ambient chat background animation style. */
+    val chatBackgroundStyle: ChatBackgroundStyle = ChatBackgroundStyle.DEFAULT,
     /** Currently installed WikiEdge version string (from BuildConfig). */
     val currentAppVersion: String = BuildConfig.VERSION_NAME,
     /** Strictly user-initiated GitHub Releases update status (always Idle until user taps Check). */
@@ -273,6 +276,7 @@ class VaultViewModel(
             showOnboarding = initialOnboarding,
             assistantPersonality = AssistantPersonality.fromId(preferences.getAssistantPersonalityId()),
             assistantCustomNote = preferences.getAssistantCustomNote(),
+            chatBackgroundStyle = preferences.getChatBackgroundStyle(),
             currentAppVersion = appUpdateManager.currentVersionName,
         )
     )
@@ -410,6 +414,16 @@ class VaultViewModel(
     fun onAppPaused() {
         downloadWatcherJob?.cancel()
         downloadWatcherJob = null
+    }
+
+    fun setChatBackgroundStyle(style: ChatBackgroundStyle) {
+        preferences.setChatBackgroundStyle(style)
+        _uiState.update {
+            it.copy(
+                chatBackgroundStyle = style,
+                snackbarMessage = "Chat background set to ${style.label}.",
+            )
+        }
     }
 
     /**
