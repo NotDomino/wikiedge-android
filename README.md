@@ -8,6 +8,35 @@ WikiEdge is **offline by default with zero background traffic** — all AI infer
 
 ---
 
+## See It In Action (Recorded in Airplane Mode ✈️)
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/media/demo-chat-rag.gif" alt="Offline RAG chat, local WikiMed search, dynamic subject title, and built-in Article Reader in Airplane Mode" width="300" /><br />
+      <sub><b>Offline RAG &amp; Article Reader</b> — local WikiMed lookup, dynamic title, cited answer, and 1-tap offline source reader</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/media/demo-water-navigation.gif" alt="Interactive ASCII Water finger wakes and 3-pane swipe across History, Chat, and Vault" width="300" /><br />
+      <sub><b>Interactive ASCII Water &amp; 3-Pane Flow</b> — live finger-wake ripples and smooth swiping between History, Chat, and Vault</sub>
+    </td>
+  </tr>
+</table>
+
+### Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/media/screen-chat-home.png" alt="WikiEdge Chat Home with floating glass bars and ASCII Water" width="185" /><br /><sub><b>Chat Home</b></sub></td>
+    <td align="center"><img src="docs/media/screen-chat-answer.png" alt="Grounded offline answer with dynamic title and WikiMed citation" width="185" /><br /><sub><b>Cited Answer</b></sub></td>
+    <td align="center"><img src="docs/media/screen-article-reader.png" alt="Built-in offline Article Reader showing WikiMed Tourniquet article" width="185" /><br /><sub><b>Offline Reader</b></sub></td>
+    <td align="center"><img src="docs/media/screen-history.png" alt="Slim 2-line History panel grouped by date" width="185" /><br /><sub><b>History</b></sub></td>
+    <td align="center"><img src="docs/media/screen-vault.png" alt="Vault with AI model status, WikiMed and Wikipedia ZIM packs, Personality, and Chat Background" width="185" /><br /><sub><b>Vault</b></sub></td>
+  </tr>
+</table>
+
+---
+
 ## Who It's For
 
 - **Off-grid, travel, and emergencies:** Hiking, camping, flights, or power outages — carry medical references, survival guides, and world knowledge in your pocket with no signal required.
@@ -22,7 +51,7 @@ WikiEdge is **offline by default with zero background traffic** — all AI infer
 - **Tappable citations & built-in article reader:** Answers cite the exact local articles used (like `[WikiMed: Hypothermia]`). Tap any citation to open the cleaned offline article directly inside WikiEdge and verify details yourself.
 - **Cross-checked, honest answers:** When multiple libraries are enabled, WikiEdge compares them and flags disagreements. If an answer isn't in your local files, it tells you upfront instead of inventing fake citations.
 - **Pick how it talks:** Choose from 5 built-in personalities (from *Friendly & Concise* to *Direct & Tactical* for field use), or write your own custom personality override.
-- **Clean 3-pane mobile flow:** Swipe right for organized chat summaries and folders (**History**), stay centered for **Chat** (with 98 shuffled offline explore questions), and swipe left to swap models or libraries (**Vault**).
+- **Clean 3-pane mobile flow:** Swipe right for slim, searchable **History** with folders, stay centered for **Chat** (floating translucent top/bottom pills, dynamic 1–3 word subject titles, haptic pull-up to start a new chat, and selectable ambient backgrounds including interactive **ASCII Water**), and swipe left to swap models or libraries in **Vault**.
 
 ---
 
